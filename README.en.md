@@ -17,7 +17,7 @@
 </p>
 
 <p>
-  <strong>Azure Compass — Agent Presets &amp; Context Monitor · One-click Agent mode presets, lossless global AGENTS.md hot-sync, context & media payload anti-hang guard, and Azure Suite sidebar hub</strong>
+  <strong>Azure Compass — Agent Presets &amp; Context Monitor · One-click Agent mode presets, per-turn Token &amp; 5H/weekly quota tracking, lossless global AGENTS.md hot-sync, context &amp; media payload anti-hang guard, and Azure Suite sidebar hub</strong>
 </p>
 
 <p>
@@ -98,21 +98,27 @@ Lists all installed Azure Suite plugins in one place and lets you toggle each pl
     - **`PreToolUse` Hard Block**: Zero-overhead passthrough for code/text files; blocks oversized single media reads (default `> 10 MB`) or cumulative reads exceeding the redline (default `> 20 MB`) with actionable guidance (compress, delegate to a subagent, or `/compact`).
     - **`PreInvocation` Deduplicated Alerts**: Injects yellow (`12 MB`) / red (`20 MB`) warnings and warns against mid-session model switching when heavy media is loaded (preventing cold cache re-uploads).
 
-### 5. Global `AGENTS.md` Editor & Lossless Multi-Session Hot-Sync
+### 5. Per-Turn Token Breakdown & Live 5H / Weekly Quota Tracking (New in `v1.5.0`)
+- **Pure Native Local Quota Polling (Zero Client Patching)**: Queries Antigravity's local `daemon/hub_*.json` (`RetrieveUserQuotaSummary`, falling back to `GetUserStatus`) to display high-precision **5-hour rolling quota** and **weekly quota** remaining/used percentages and reset countdowns for both **Gemini** and **Claude / GPT** model groups, plus a clickable summary strip on the home monitor card.
+- **Exact Per-Turn API Token Accounting**: Splits `transcript.jsonl` by `USER_INPUT` turns to aggregate total tokens, uncached input, KV-Cache reads, output tokens, cache hit rate, LLM/tool call counts, and end-of-turn context peak—available immediately even for historical turns.
+- **Automatic Turn-Level Quota Delta Ledger (`PreInvocation` + `Stop`)**: Captures a deduplicated pre-turn quota snapshot on turn entry and settles `Δ5H%` and `ΔWeekly%` on turn end into `~/.gemini/agent-presets/turn-usage-ledger.json` alongside the active preset mode (automatically marks external custom models as `0%` official quota, guards against negative deltas across reset boundaries, and flags concurrent sessions).
+- **Dedicated `📈 Quota & Turns` Tab**: Topbar live badge, auto-follow for the active conversation, dropdown switcher for the 25 most recent conversations, ascending/descending sort, one-click Markdown report copy, and safe per-session delta reset.
+
+### 6. Global `AGENTS.md` Editor & Lossless Multi-Session Hot-Sync
 - **Dual-Tab In-Panel Editor**: Switch between `🧭 Mode Presets & Monitor` and `📜 Global AGENTS.md`, with `Ctrl+S` save, `Tab` indentation, and symlink-safe writing (resolves real target path without breaking `~/.gemini/config/AGENTS.md` symlinks).
 - **24 KB Size Guard & Live Diff Preview**: Tracks exact UTF-8 byte usage against Antigravity's 24 KB native cap with 85% / 100% warnings, plus a built-in zero-dependency line-level Diff preview before saving.
 - **Automatic Snapshots & One-Click Rollback**: Automatically keeps up to 20 snapshots in `~/.gemini/agent-presets/agents-snapshots/` on save, rollback, or external edits, with per-snapshot Diff inspection and one-click restore.
 - **Zero-Waste Hot-Sync Across All Models**: `SessionStart` and `PreInvocation` track content hashes per conversation for both native and external models—returning empty `{}` (zero tokens, Prompt Cache intact) when unchanged, and injecting the diff summary + latest rules once on the next turn of existing sessions when modified.
 
-### 6. Azure Suite Left-Sidebar Shortcut Hub
+### 7. Azure Suite Left-Sidebar Shortcut Hub
 - Displays all 10 installed Azure Suite plugins (including Azure Drop) at the bottom of the panel with individual switches to show or hide each plugin's left-sidebar shortcut.
 
-### 7. Unified Azure Suite UI
+### 8. Unified Azure Suite UI
 - **Neko Glass UI & Shared Theme Center**: Dark/light mode, custom glass dropdowns (`AzureSelect`), 6 official theme presets + dual custom pickers + 4 shared custom slots, standalone `Web UI`, and GitHub Release update checks.
 
 
 ### First-Run Interactive Onboarding (`? Guide`)
-- **4-Step Walkthrough & Live UI Spotlighting**: Opens automatically on first launch to walk through key features, with one-click spotlight buttons that pulse-highlight the real controls on screen plus a floating return bar.
+- **5-Step Walkthrough & Live UI Spotlighting**: Opens automatically on first launch to walk through mode presets, context/media guard, quota & per-turn analytics, global rules editor, and plugin update hub, with one-click spotlight buttons that pulse-highlight the real controls on screen plus a floating return bar.
 - **Persisted Across Restarts**: Completion state is stored in `~/.gemini/azure-onboarding.json` (survives sidecar port changes), and can be reopened anytime from the topbar **`? Guide`** button.
 
 <h2 id="architecture">

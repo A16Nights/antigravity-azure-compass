@@ -17,9 +17,16 @@ import {
   checkAllPluginUpdates,
   saveCustomRepoBinding
 } from "../../lib/plugin-updater.mjs";
+import {
+  fetchLiveQuotaSummary,
+  getUsageReport,
+  clearUsageLedger
+} from "../../lib/quota-telemetry.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const INDEX_HTML = path.join(__dirname, "index.html");
+const USAGE_VIEW_CSS = path.join(__dirname, "usage-view.css");
+const USAGE_VIEW_JS = path.join(__dirname, "usage-view.js");
 const PORT = parseInt(
   process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || process.env.PORT || "18793",
   10
@@ -145,6 +152,18 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === "GET" && pathname === "/usage-view.css") {
+      res.writeHead(200, { "Content-Type": "text/css; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(fs.existsSync(USAGE_VIEW_CSS) ? fs.readFileSync(USAGE_VIEW_CSS, "utf8") : "");
+      return;
+    }
+
+    if (req.method === "GET" && pathname === "/usage-view.js") {
+      res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(fs.existsSync(USAGE_VIEW_JS) ? fs.readFileSync(USAGE_VIEW_JS, "utf8") : "");
+      return;
+    }
+
     if (pathname.startsWith("/api/")) {
       if (!checkAuth(req, url)) {
         sendJson(res, 401, { error: "Unauthorized" });
@@ -190,16 +209,40 @@ const server = http.createServer(async (req, res) => {
       const cfg = store.getConfig();
       const presets = store.getAllPresets();
       const reqCid = String(url.searchParams.get("conversationId") || "").trim();
-      const session = await store.inspectLatestSessionLive(reqCid, { timeoutMs: 1200 });
+      const [session, quotaSummary] = await Promise.all([
+        store.inspectLatestSessionLive(reqCid, { timeoutMs: 1200 }),
+        fetchLiveQuotaSummary({ timeoutMs: 1000, force: false }).catch(() => ({ ok: false, groups: [] }))
+      ]);
       sendJson(res, 200, {
         activeId: cfg.activeId,
         perTurnReinforce: cfg.perTurnReinforce,
         sentinel: cfg.sentinel,
         session,
+        quotaSummary,
         sentinelSignal: store.loadSentinelSignal(),
         configPath: CONFIG_PATH,
         presets
       });
+      return;
+    }
+
+    // ---------- 每轮 Token 统计与 5H / 周额度百分比追踪 API ----------
+    if (req.method === "GET" && pathname === "/api/usage") {
+      const reqCid = String(url.searchParams.get("conversationId") || "").trim();
+      const force = url.searchParams.get("force") === "1";
+      const report = await getUsageReport({
+        conversationId: reqCid,
+        forceQuota: force
+      });
+      sendJson(res, 200, report);
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/usage/clear") {
+      const body = await readBody(req);
+      const cid = String(body.conversationId || "").trim();
+      const cleared = clearUsageLedger({ conversationId: cid });
+      sendJson(res, 200, cleared);
       return;
     }
 

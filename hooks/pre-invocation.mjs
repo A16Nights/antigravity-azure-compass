@@ -16,6 +16,7 @@ import { evaluateAgentsHotSync } from "../lib/agents-sync.mjs";
 import { isExternalModel } from "../lib/external-model-guard.mjs";
 import { formatMb, summarizeMediaCounts } from "../lib/media-guard.mjs";
 import { buildPostCompactRehydration } from "../lib/transcript-telemetry.mjs";
+import { recordTurnStart } from "../lib/quota-telemetry.mjs";
 
 const LEVEL_RANK = { none: 0, ok: 0, warn: 1, critical: 2 };
 
@@ -75,6 +76,24 @@ export async function handlePreInvocation(input = {}, options = {}) {
   const conversationId = String(input.conversationId || input.conversation_id || "").trim();
   const userTurnKey = normalizeTurnKey(input.initialNumSteps ?? input.initial_num_steps ?? null);
   const invocationNum = normalizeTurnKey(input.invocationNum ?? input.invocation_num ?? null);
+
+  // ---------- -1) 回合前 5H / 周额度快照（同轮多步严格去重，<=650ms fail-open） ----------
+  if (conversationId && options.skipQuotaTracking !== true) {
+    try {
+      const activePreset = store.getActivePreset();
+      await recordTurnStart({
+        conversationId,
+        userTurnKey,
+        presetId: activePreset?.id || "",
+        presetName: activePreset?.name || "",
+        dataDir,
+        daemonDir: options.daemonDir,
+        timeoutMs: 650
+      });
+    } catch {
+      // 额度快照异常绝不阻塞对话
+    }
+  }
 
   // ---------- 0) 全局 AGENTS.md 热更新（所有模型生效，变更单次热推，未变 0 开销） ----------
   if (conversationId) {

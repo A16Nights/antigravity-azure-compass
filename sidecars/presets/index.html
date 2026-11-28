@@ -4,6 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>苍蓝罗盘 · Agent 预设</title>
+<link rel="stylesheet" href="/usage-view.css" />
 <style>
   :root {
     --bg: #131722;
@@ -1001,6 +1002,10 @@
 
   <div class="view-tabs" role="tablist">
     <button type="button" class="seg-btn view-tab active" id="tabPresets" role="tab" aria-selected="true">🧭 模式预设与监测</button>
+    <button type="button" class="seg-btn view-tab" id="tabUsage" role="tab" aria-selected="false">
+      <span>📈 额度与轮次</span>
+      <span class="tab-pill" id="usageTabBadge">--</span>
+    </button>
     <button type="button" class="seg-btn view-tab" id="tabAgents" role="tab" aria-selected="false">
       <span>📜 全局 AGENTS.md</span>
       <span class="tab-pill" id="agentsTabBadge">--</span>
@@ -1072,6 +1077,11 @@
       <button id="btnResetBreaker" style="flex-shrink:0;">重置熔断</button>
     </div>
 
+    <div class="home-quota-strip" id="homeQuotaStrip" role="button" tabindex="0" title="点击查看每轮 Token 明细与 5H / 周额度消耗账单">
+      <div class="home-quota-items"><span style="color:var(--muted);">实时 5H / 周额度：加载中...</span></div>
+      <span class="home-quota-link">每轮明细与消耗 →</span>
+    </div>
+
     <div class="media-guard-sub" id="mediaGuardBox">
       <div class="sentinel-head" style="margin-bottom:8px;">
         <label class="toggle-label">
@@ -1127,6 +1137,10 @@
     <div id="sidebarNavList" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px;"></div>
   </div>
   </div><!-- /#viewPresets -->
+
+  <div id="viewUsage" style="display:none;">
+    <div class="usage-empty">正在加载实时额度与每轮 Token 统计...</div>
+  </div>
 
   <div id="viewAgents" style="display:none;">
     <div class="sentinel-box" style="margin-bottom:12px;">
@@ -1526,6 +1540,9 @@ function renderInner() {
     const worstWarn = s.level === "warn" || (state.sentinel?.mediaGuard?.enabled !== false && m.level === "warn");
     badge.textContent = worstCritical ? "建议立刻 /compact" : worstWarn ? "接近预警线" : "状态健康";
   }
+  try {
+    window.AzureUsageView?.renderHomeQuotaBar(state.quotaSummary, state.session?.model || "");
+  } catch {}
 
   const bGrid = document.getElementById("builtinGrid");
   const cGrid = document.getElementById("customGrid");
@@ -1573,6 +1590,7 @@ async function load() {
   _lastFollowedCid = cid;
   const qs = cid ? `?conversationId=${encodeURIComponent(cid)}` : "";
   state = await api("/api/state" + qs);
+  window.state = state;
   render();
 }
 
@@ -1851,7 +1869,9 @@ document.getElementById("btnRefresh").onclick = async () => {
   const btn = document.getElementById("btnRefresh");
   btn.classList.add("spinning");
   try {
-    await Promise.all([load(), loadAgents({ keepDraft: true }), loadPluginUpdates()]);
+    const tasks = [load(), loadAgents({ keepDraft: true }), loadPluginUpdates()];
+    if (window.AzureUsageView) tasks.push(window.AzureUsageView.loadUsage({ force: true }));
+    await Promise.all(tasks);
     showToast(agentsDirty ? "已刷新状态（已保留编辑器未保存草稿）" : "已刷新最新状态");
   } finally {
     setTimeout(() => btn.classList.remove("spinning"), 260);
@@ -1894,23 +1914,30 @@ function normalizeLfStr(s) {
 }
 
 function switchViewTab(tab) {
-  activeViewTab = tab === "agents" ? "agents" : tab === "plugins" ? "plugins" : "presets";
+  activeViewTab = tab === "usage" ? "usage" : tab === "agents" ? "agents" : tab === "plugins" ? "plugins" : "presets";
+  window.activeViewTab = activeViewTab;
   const isPresets = activeViewTab === "presets";
+  const isUsage = activeViewTab === "usage";
   const isAgents = activeViewTab === "agents";
   const isPlugins = activeViewTab === "plugins";
   document.getElementById("viewPresets").style.display = isPresets ? "" : "none";
+  document.getElementById("viewUsage").style.display = isUsage ? "" : "none";
   document.getElementById("viewAgents").style.display = isAgents ? "" : "none";
   document.getElementById("viewPlugins").style.display = isPlugins ? "" : "none";
   const tPresets = document.getElementById("tabPresets");
+  const tUsage = document.getElementById("tabUsage");
   const tAgents = document.getElementById("tabAgents");
   const tPlugins = document.getElementById("tabPlugins");
   tPresets.classList.toggle("active", isPresets);
+  tUsage.classList.toggle("active", isUsage);
   tAgents.classList.toggle("active", isAgents);
   tPlugins.classList.toggle("active", isPlugins);
   tPresets.setAttribute("aria-selected", String(isPresets));
+  tUsage.setAttribute("aria-selected", String(isUsage));
   tAgents.setAttribute("aria-selected", String(isAgents));
   tPlugins.setAttribute("aria-selected", String(isPlugins));
   try { sessionStorage.setItem("azure_compass_tab", activeViewTab); } catch {}
+  if (isUsage) window.AzureUsageView?.loadUsage({ force: false });
   if (isAgents && !agentsData) loadAgents();
   if (isPlugins) {
     if (!pluginsState) {
@@ -2158,7 +2185,18 @@ function closeRollbackConfirm() {
 }
 
 document.getElementById("tabPresets").onclick = () => switchViewTab("presets");
+document.getElementById("tabUsage").onclick = () => switchViewTab("usage");
 document.getElementById("tabAgents").onclick = () => switchViewTab("agents");
+const homeQuotaStripEl = document.getElementById("homeQuotaStrip");
+if (homeQuotaStripEl) {
+  homeQuotaStripEl.onclick = () => switchViewTab("usage");
+  homeQuotaStripEl.onkeydown = (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      switchViewTab("usage");
+    }
+  };
+}
 document.getElementById("btnModeEdit").onclick = () => setAgentsViewMode("edit");
 document.getElementById("btnModeDiff").onclick = () => setAgentsViewMode("diff");
 document.getElementById("btnAgentsSave").onclick = saveAgentsContent;
@@ -2644,15 +2682,18 @@ document.getElementById("btnBindRepoSave").onclick = async () => {
 };
 
 try { applyTheme(localStorage.getItem("azure_compass_theme") || "dark"); } catch {}
+window.activeViewTab = activeViewTab;
 try {
   const savedTab = sessionStorage.getItem("azure_compass_tab");
-  if (savedTab === "agents") switchViewTab("agents");
+  if (savedTab === "usage") switchViewTab("usage");
+  else if (savedTab === "agents") switchViewTab("agents");
   else if (savedTab === "plugins") switchViewTab("plugins");
 } catch {}
 load();
 loadAgents();
 loadPluginUpdates();
 
+// 自动跟随宿主当前打开的对话（切对话 / 点 + 新建对话 瞬间同步水位，切回可见时也静默刷新）
 let _followBusy = false;
 async function pollConversationFollow(force = false) {
   if (_followBusy || document.hidden) return;
@@ -2661,6 +2702,7 @@ async function pollConversationFollow(force = false) {
   _followBusy = true;
   try {
     await load();
+    window.AzureUsageView?.onConversationFollow();
   } catch {} finally {
     _followBusy = false;
   }
@@ -2671,6 +2713,7 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("focus", () => pollConversationFollow(true));
 </script>
+<script src="/usage-view.js"></script>
 
 <!-- AGY_UPDATE_CHECKER_WIDGET -->
 <style>

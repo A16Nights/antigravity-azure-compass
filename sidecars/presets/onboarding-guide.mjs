@@ -60,6 +60,30 @@ export const COMPASS_ONBOARDING_GUIDE = {
       tip: "触发熔断拦截后，完成压缩或点「重置熔断」即可恢复正常调用。"
     },
     {
+      icon: "📈",
+      navTitle: "额度与每轮统计",
+      title: "实时 5H / 周额度百分比 & 每轮 Token 账单",
+      desc: "直连本机官方服务获取 Gemini 与 Claude/GPT 模型组的 5H 滚动额度与周额度百分比，并按每一轮自动拆解真实 Token 与本轮额度消耗。",
+      spotlight: {
+        selector: "#tabUsage",
+        buttonText: "定位额度与轮次页",
+        hint: "切到「额度与轮次」可查看实时 5H/周额度余量、每轮输入/缓存/输出 Token 与每轮消耗占比"
+      },
+      items: [
+        {
+          icon: "⏱️",
+          title: "5H 滚动额度 & 周额度双维度监控",
+          text: "实时展示各模型组剩余/已用百分比与刷新倒计时，首页监控卡也提供一行速览入口。"
+        },
+        {
+          icon: "🧾",
+          title: "按每一轮自动记账与对比",
+          text: "每轮对话前后自动差分 5H% 与周%，并与真实 API Token、缓存命中率、工作模式绑定落盘，支持切换历史会话与一键复制 Markdown 报告。"
+        }
+      ],
+      tip: "历史旧轮次可立即查看精确 Token 拆解；升级后的每一轮都会自动记录 5H 与周额度差分。"
+    },
+    {
       icon: "📜",
       navTitle: "全局规则编辑",
       title: "可视化管理全局 AGENTS.md 规则",

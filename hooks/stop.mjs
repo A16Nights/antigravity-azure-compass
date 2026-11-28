@@ -9,6 +9,7 @@ import { pathToFileURL } from "node:url";
 import { PresetStore, BRAIN_DIR, loadSentinelSignal, patchSentinelSignal } from "../lib/store.mjs";
 import { runCompactPipeline } from "../lib/compactor.mjs";
 import { dispatchSlashCommand } from "../lib/ls-client.mjs";
+import { recordTurnEnd } from "../lib/quota-telemetry.mjs";
 
 export const SETTLE_MS = 90000;
 
@@ -40,18 +41,39 @@ export async function handleStopHook(payload = {}, options = {}) {
   const now = Number.isFinite(options.now) ? Number(options.now) : Date.now();
   const settleMs = Number.isFinite(options.settleMs) ? Number(options.settleMs) : SETTLE_MS;
 
-  // 用户主动中止 / 会话仍在继续时不处理，避免打断或重复压缩
+  // 用户主动中止 / 会话仍在继续时不触发自动压缩；但单轮结束（含中途取消）均结算本轮 5H / 周额度差分
   if (payload.continuationActive) return { skipped: "continuation_active" };
-  if (String(payload.terminationReason || "") === "USER_CANCELED") return { skipped: "user_canceled" };
 
   const cfg = store.getConfig();
-  const sentinelCfg = cfg.sentinel || {};
-  if (!sentinelCfg.enabled) return { skipped: "sentinel_disabled" };
-
   const conversationId = String(payload.conversationId || payload.conversation_id || "").trim();
   const sig = loadSentinelSignal(dataDir);
   const transcriptPath =
-    options.transcriptPath || resolveTranscriptPath(conversationId || sig.conversationId);
+    options.transcriptPath || resolveTranscriptPath(conversationId || sig.conversationId, options);
+
+  // ---------- 0) 结算本轮 5H / 周额度差分（独立于上下文监测开关，fail-open） ----------
+  if (conversationId && options.skipQuotaTracking !== true) {
+    try {
+      const activePreset = store.getActivePreset();
+      await recordTurnEnd({
+        conversationId,
+        transcriptPath,
+        presetId: activePreset?.id || "",
+        presetName: activePreset?.name || "",
+        dataDir,
+        daemonDir: options.daemonDir,
+        brainDir: options.brainDir,
+        timeoutMs: 1200,
+        nowMs: now
+      });
+    } catch {
+      // 额度结算异常绝不阻塞后续压缩逻辑
+    }
+  }
+
+  if (String(payload.terminationReason || "") === "USER_CANCELED") return { skipped: "user_canceled" };
+
+  const sentinelCfg = cfg.sentinel || {};
+  if (!sentinelCfg.enabled) return { skipped: "sentinel_disabled" };
 
   let signal = { ...sig };
   if (conversationId && signal.conversationId && signal.conversationId !== conversationId) {

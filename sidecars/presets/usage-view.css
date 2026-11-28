@@ -1,0 +1,473 @@
+/* 苍蓝罗盘 · 每轮 Token 与 5H / 周额度统计面板样式 */
+
+/* 首页上下文监测卡片内的极简 5H / 周额度速览条 */
+.home-quota-strip {
+  margin-top: 10px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: rgba(122, 162, 247, 0.05);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.12s ease;
+}
+.home-quota-strip:hover {
+  border-color: var(--accent);
+  background: rgba(122, 162, 247, 0.1);
+}
+[data-theme="light"] .home-quota-strip {
+  background: rgba(47, 111, 237, 0.04);
+}
+[data-theme="light"] .home-quota-strip:hover {
+  background: rgba(47, 111, 237, 0.085);
+}
+.home-quota-items {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  font-size: 11.5px;
+  color: var(--text);
+  min-width: 0;
+  flex: 1 1 220px;
+}
+.home-quota-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.home-quota-chip strong {
+  font-weight: 600;
+}
+.home-quota-chip .hq-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+.home-quota-chip.is-warn .hq-dot { background: var(--warn); }
+.home-quota-chip.is-low .hq-dot { background: var(--danger); }
+.home-quota-link {
+  font-size: 11px;
+  color: var(--accent);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* 额度与轮次主视图 */
+.usage-head-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+}
+.usage-head-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.usage-head-title strong {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.usage-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.usage-head-actions button {
+  padding: 5px 10px;
+  font-size: 11.5px;
+}
+
+/* 5H / 周额度实时双组卡片 */
+.quota-groups-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.quota-group-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  transition: border-color 0.16s ease;
+}
+.quota-group-card:hover {
+  border-color: rgba(122, 162, 247, 0.48);
+}
+.quota-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.quota-group-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.quota-bucket-row {
+  margin-bottom: 10px;
+}
+.quota-bucket-row:last-child {
+  margin-bottom: 0;
+}
+.quota-bucket-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+  font-size: 12px;
+}
+.quota-bucket-label {
+  font-weight: 600;
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.quota-bucket-nums {
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--text);
+}
+.quota-bucket-nums .q-muted {
+  color: var(--muted);
+  margin-left: 6px;
+  font-family: inherit;
+}
+.quota-bar-track {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--bg);
+  overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+}
+.quota-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #3b82f6 0%, #60a5fa 100%);
+  transition: width 0.25s ease;
+}
+.quota-bar-fill.is-warn {
+  background: linear-gradient(90deg, #d97706 0%, #fbbf24 100%);
+}
+.quota-bar-fill.is-low {
+  background: linear-gradient(90deg, #e11d48 0%, #fb7185 100%);
+}
+.quota-bucket-sub {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 10px;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* 会话选择与工具条 */
+.usage-session-bar {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 10px;
+}
+.usage-session-pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.usage-session-pick label {
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.usage-session-select {
+  flex: 1 1 200px;
+  min-width: 160px;
+  max-width: 100%;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 9px;
+  font-size: 12px;
+  outline: none;
+}
+.usage-session-select:focus {
+  border-color: var(--accent);
+}
+.usage-session-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.usage-session-actions button {
+  padding: 4px 9px;
+  font-size: 11.5px;
+}
+
+/* 4 格 KPI 汇总 */
+.usage-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 9px;
+  margin-bottom: 12px;
+}
+.usage-kpi-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.usage-kpi-label {
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.usage-kpi-val {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--text);
+  font-family: "Cascadia Code", Consolas, monospace;
+  line-height: 1.25;
+}
+.usage-kpi-sub {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+/* 每轮明细账单列表 */
+.turn-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.turn-section-head .left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.turn-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.turn-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.turn-card:hover {
+  border-color: rgba(122, 162, 247, 0.45);
+  background: var(--card-hover);
+}
+.turn-card.is-after-cp {
+  border-left: 3px solid var(--accent);
+}
+.turn-card-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  margin-bottom: 6px;
+}
+.turn-id-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+.turn-no {
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--badge-active-bg);
+  color: var(--text);
+  flex-shrink: 0;
+}
+.turn-prompt {
+  font-size: 12px;
+  color: var(--text);
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.turn-meta-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.turn-metrics-grid {
+  display: grid;
+  grid-template-columns: minmax(210px, 1.45fr) minmax(130px, 0.9fr) minmax(130px, 0.9fr);
+  gap: 8px 12px;
+  align-items: center;
+}
+@media (max-width: 600px) {
+  .turn-metrics-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.turn-tok-col {
+  min-width: 0;
+}
+.turn-tok-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12px;
+}
+.turn-tok-total {
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-weight: 700;
+  color: var(--text);
+}
+.turn-tok-breakdown {
+  font-size: 11px;
+  color: var(--muted);
+  font-family: "Cascadia Code", Consolas, monospace;
+}
+.turn-tok-bar {
+  margin-top: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--bg);
+  overflow: hidden;
+  display: flex;
+}
+.turn-tok-seg-in { background: #60a5fa; height: 100%; }
+.turn-tok-seg-cache { background: #34d399; height: 100%; }
+.turn-tok-seg-out { background: #c084fc; height: 100%; }
+
+.turn-quota-box {
+  background: var(--bg);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 8px;
+  padding: 5px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.turn-quota-label {
+  font-size: 10.5px;
+  color: var(--muted);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+}
+.turn-quota-delta {
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+}
+.turn-quota-delta.is-cost { color: #fbbf24; }
+[data-theme="light"] .turn-quota-delta.is-cost { color: #b45309; }
+.turn-quota-delta.is-heavy { color: var(--danger); }
+.turn-quota-delta.is-zero { color: #34d399; }
+[data-theme="light"] .turn-quota-delta.is-zero { color: #15803d; }
+.turn-quota-delta.is-na { color: var(--muted); font-weight: 500; }
+
+.turn-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-top: 10px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--muted);
+}
+.turn-legend-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  margin-right: 4px;
+  vertical-align: -1px;
+}
+.usage-empty {
+  background: var(--card);
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  padding: 26px 16px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+.badge.q-ext {
+  background: rgba(52, 211, 153, 0.16);
+  color: #6ee7b7;
+}
+[data-theme="light"] .badge.q-ext {
+  color: #047857;
+}
+.badge.q-conc {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+}
+[data-theme="light"] .badge.q-conc {
+  color: #b45309;
+}
+.tab-pill.q-warn {
+  background: rgba(245, 158, 11, 0.24) !important;
+  color: #fbbf24 !important;
+  font-weight: 600;
+}
+.tab-pill.q-low {
+  background: rgba(247, 118, 142, 0.24) !important;
+  color: #fda4af !important;
+  font-weight: 700;
+}
+[data-theme="light"] .tab-pill.q-warn { color: #b45309 !important; }
+[data-theme="light"] .tab-pill.q-low { color: #be123c !important; }
