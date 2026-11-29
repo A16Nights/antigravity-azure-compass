@@ -4,8 +4,45 @@
 // 2) 上下文监测预警：仅在首次达到 warn/critical 或等级升级时注入提示，避免每步刷屏
 // 3) 红线自动压缩：达到 critical 且开启 autoCompactEnabled 时写信号，交给 Stop hook 真正派发 /compact
 import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+
+function hasConflictingSoulWorkspaceOverride(input, presetSoulCard) {
+  if (!presetSoulCard) return false;
+  try {
+    const home = process.env.USERPROFILE || os.homedir();
+    const cfgPath = path.join(home, ".gemini", "soul-md", "config.json");
+    if (!fs.existsSync(cfgPath)) return false;
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+    const bindings = cfg?.workspaceCards;
+    if (!bindings || typeof bindings !== "object") return false;
+    const norm = (p) => {
+      let s = String(p || "").trim().replace(/^["']+|["']+$/g, "");
+      if (!s) return "";
+      let r = path.resolve(s);
+      if (process.platform === "win32") r = r.toLowerCase();
+      return r.length > 3 ? r.replace(/[\\/]+$/, "") : r;
+    };
+    const cands = [
+      ...(Array.isArray(input.workspacePaths) ? input.workspacePaths : []),
+      input.cwd,
+      input.workspace,
+      input.workspacePath
+    ].map(norm).filter(Boolean);
+    if (!cands.length) return false;
+    const sep = process.platform === "win32" ? "\\" : "/";
+    for (const [k, boundCard] of Object.entries(bindings)) {
+      if (!boundCard || boundCard === presetSoulCard) continue;
+      const bk = norm(k);
+      if (!bk) continue;
+      const prefix = bk.endsWith(sep) ? bk : bk + sep;
+      if (cands.some((c) => c === bk || c.startsWith(prefix))) return true;
+    }
+  } catch {}
+  return false;
+}
 import {
   PresetStore,
   evaluateTurnDedup,
@@ -84,10 +121,12 @@ export async function handlePreInvocation(input = {}, options = {}) {
       await recordTurnStart({
         conversationId,
         userTurnKey,
+        transcriptPath: String(input.transcriptPath || input.transcript_path || "").trim(),
         presetId: activePreset?.id || "",
         presetName: activePreset?.name || "",
         dataDir,
         daemonDir: options.daemonDir,
+        brainDir: options.brainDir,
         timeoutMs: 650
       });
     } catch {
@@ -107,10 +146,10 @@ export async function handlePreInvocation(input = {}, options = {}) {
     }
   }
 
-  // ---------- 1) 预设锚点（仅对外接模型生效 + 回合级去重） ----------
+  // ---------- 1) 预设锚点（仅对外接模型生效 + 回合级去重；若魂匣为当前工作区绑定了不同人设则自动礼让） ----------
   if (cfg.perTurnReinforce && isExternalModel(input, { customModelsPath: options.customModelsPath })) {
     const active = store.getActivePreset();
-    if (active && active.anchor) {
+    if (active && active.anchor && !hasConflictingSoulWorkspaceOverride(input, active.soulCard)) {
       const fingerprint = `preset:${active.id}|${sha256Short(active.anchor)}`;
       const decision = evaluateTurnDedup(
         { conversationId, userTurnKey, invocationNum, fingerprint },

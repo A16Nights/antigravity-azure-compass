@@ -220,11 +220,15 @@
     const cacheW = Math.round(((turn.cacheReadTokens || 0) / total) * 100);
     const outW = Math.max(0, 100 - inW - cacheW);
 
-    const d5Text = turn.h5ResetCrossed ? "跨重置点" : (fmtDeltaPct(turn.delta5hPct) || "未采集");
-    const dwText = turn.weeklyResetCrossed ? "跨重置点" : (fmtDeltaPct(turn.deltaWeeklyPct) || "未采集");
+    const d5Text = turn.h5ResetCrossed
+      ? "跨重置点"
+      : (turn.pendingSettle && turn.delta5hPct === 0 ? "等待服务端结算…" : (fmtDeltaPct(turn.delta5hPct) || "未采集"));
+    const dwText = turn.weeklyResetCrossed
+      ? "跨重置点"
+      : (turn.pendingSettle && turn.deltaWeeklyPct === 0 ? "等待服务端结算…" : (fmtDeltaPct(turn.deltaWeeklyPct) || "未采集"));
 
     const deltaCls = (v, crossed) => {
-      if (crossed || v === null || v === undefined) return "is-na";
+      if (crossed || v === null || v === undefined || (turn.pendingSettle && v === 0)) return "is-na";
       if (v <= 0.0005) return "is-zero";
       if (v >= 5) return "is-heavy";
       return "is-cost";
