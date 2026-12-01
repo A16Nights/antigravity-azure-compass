@@ -7,6 +7,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { PresetStore, BRAIN_DIR } from "../lib/store.mjs";
 import { evaluateMediaRead, isMediaExtension } from "../lib/media-guard.mjs";
+import { evaluateToolPolicy } from "../lib/tool-policy.mjs";
 
 function readStdin() {
   return new Promise((resolve) => {
@@ -63,6 +64,7 @@ function extractToolInfo(payload = {}) {
   return {
     isClaudeFormat,
     toolName,
+    args,
     filePath: String(filePath || "").trim(),
     conversationId,
     cwd: String(payload.cwd || process.cwd())
@@ -91,12 +93,26 @@ export function formatVerdict(verdict, isClaudeFormat = false) {
 export function handlePreToolUse(payload = {}, options = {}) {
   const info = extractToolInfo(payload);
   const isReadTool = info.toolName === "read_file" || info.toolName === "view_file" || info.toolName === "Read";
-  if (!isReadTool || !info.filePath || !isMediaExtension(info.filePath)) {
-    return formatVerdict({ decision: "allow" }, info.isClaudeFormat);
-  }
 
   const store = options.store || new PresetStore();
   const cfg = store.getConfig();
+
+  // 1) 预设硬性工具权限围栏（只读模式拦写工具与破坏性命令）
+  const activePreset = typeof store.getActivePreset === "function" ? store.getActivePreset() : null;
+  const policyVerdict = evaluateToolPolicy({
+    toolName: info.toolName,
+    args: info.args,
+    preset: activePreset,
+    cfg
+  });
+  if (policyVerdict.decision === "deny") {
+    return formatVerdict(policyVerdict, info.isClaudeFormat);
+  }
+
+  // 2) 二进制媒体载荷防装死守卫
+  if (!isReadTool || !info.filePath || !isMediaExtension(info.filePath)) {
+    return formatVerdict({ decision: "allow" }, info.isClaudeFormat);
+  }
   const sentinelEnabled = cfg.sentinel?.enabled !== false;
   if (!sentinelEnabled) {
     return formatVerdict({ decision: "allow" }, info.isClaudeFormat);

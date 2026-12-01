@@ -16,7 +16,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "read_file|view_file|Read",
+        "matcher": "read_file|view_file|Read|write_file|edit_file|replace_file_content|multi_replace_file_content|write_to_file|delete_file|Edit|Write|run_command|execute_bash|Bash",
         "type": "command",
         "command": "node ./hooks/pre-tool-use.mjs",
         "timeout": 5
