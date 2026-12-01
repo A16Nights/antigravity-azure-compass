@@ -181,8 +181,23 @@
     border-color: rgba(47, 111, 237, 0.4);
     background: rgba(47, 111, 237, 0.065);
   }
+  .sentinel-body {
+    transition: opacity 0.18s ease, filter 0.18s ease;
+  }
+  .sentinel-body.is-disabled,
   .media-guard-sub.is-disabled .media-guard-body {
-    opacity: 0.55;
+    opacity: 0.44;
+    filter: grayscale(0.45);
+    cursor: not-allowed;
+  }
+  .sentinel-body.is-disabled input,
+  .sentinel-body.is-disabled select,
+  .sentinel-body.is-disabled button,
+  .sentinel-body.is-disabled label,
+  .media-guard-sub.is-disabled .media-guard-body input,
+  .media-guard-sub.is-disabled .media-guard-body select,
+  .media-guard-sub.is-disabled .media-guard-body label {
+    pointer-events: none;
   }
   .media-guard-hint {
     font-size: 11px;
@@ -1033,6 +1048,7 @@
       </label>
       <span id="sentinelBadge" class="badge">监测中</span>
     </div>
+    <div id="sentinelBody" class="sentinel-body">
     <div class="sentinel-controls">
       <div class="sentinel-item">
         <label><span>阶段预警线</span><span id="valWarn">55%</span></label>
@@ -1075,6 +1091,7 @@
     <div class="meter-wrap" style="margin-top:8px;align-items:center;">
       <span id="sentinelSignalText" style="flex:1;">监测信号：暂无记录</span>
       <button id="btnResetBreaker" style="flex-shrink:0;">重置熔断</button>
+    </div>
     </div>
 
     <div class="home-quota-strip" id="homeQuotaStrip" role="button" tabindex="0" title="点击查看每轮 Token 明细与 5H / 周额度消耗账单">
@@ -1474,8 +1491,31 @@ function renderInner() {
     document.getElementById("valMediaBlock").textContent = mg.blockMb + " MB";
     document.getElementById("rngMediaSingle").value = mg.singleFileMaxMb;
     document.getElementById("valMediaSingle").textContent = mg.singleFileMaxMb + " MB";
+    const sentinelOn = state.sentinel.enabled !== false;
+    const sentinelBody = document.getElementById("sentinelBody");
+    if (sentinelBody) {
+      sentinelBody.classList.toggle("is-disabled", !sentinelOn);
+      sentinelBody.setAttribute("aria-disabled", sentinelOn ? "false" : "true");
+      if (!sentinelOn) sentinelBody.title = "需先开启「上下文监测」才会生效";
+      else sentinelBody.removeAttribute("title");
+      sentinelBody.querySelectorAll("input, select, button").forEach((el) => {
+        el.disabled = !sentinelOn;
+      });
+    }
+    const mgOn = mg.enabled !== false;
     const mgBox = document.getElementById("mediaGuardBox");
-    if (mgBox) mgBox.classList.toggle("is-disabled", mg.enabled === false);
+    if (mgBox) {
+      mgBox.classList.toggle("is-disabled", !mgOn);
+      const mgBody = mgBox.querySelector(".media-guard-body");
+      if (mgBody) {
+        mgBody.setAttribute("aria-disabled", mgOn ? "false" : "true");
+        if (!mgOn) mgBody.title = "需先开启「媒体载荷守卫」才会生效";
+        else mgBody.removeAttribute("title");
+        mgBody.querySelectorAll("input, select, button").forEach((el) => {
+          el.disabled = !mgOn;
+        });
+      }
+    }
   }
   renderSentinelSignal();
   if (state.session) {
