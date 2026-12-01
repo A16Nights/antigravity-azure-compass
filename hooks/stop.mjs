@@ -35,7 +35,12 @@ function readStdin() {
  * payload: { conversationId, continuationActive, terminationReason }
  * options: { dataDir, store, settleMs, now, transcriptPath, dispatch, runPipeline, daemonDir }
  */
+export const STOP_HOOK_BUDGET_MS = 21000;
+
 export async function handleStopHook(payload = {}, options = {}) {
+  const hookStartedAt = Date.now();
+  const budgetMs = Number.isFinite(options.budgetMs) ? Number(options.budgetMs) : STOP_HOOK_BUDGET_MS;
+  const remainingBudgetMs = () => Math.max(0, budgetMs - (Date.now() - hookStartedAt));
   const store = options.store || new PresetStore();
   const dataDir = options.dataDir;
   const now = Number.isFinite(options.now) ? Number(options.now) : Date.now();
@@ -77,26 +82,33 @@ export async function handleStopHook(payload = {}, options = {}) {
 
   let signal = { ...sig };
   if (conversationId && signal.conversationId && signal.conversationId !== conversationId) {
-    // 切换到新会话时自动解除旧会话遗留的熔断与待压缩状态
-    signal = patchSentinelSignal(
-      {
-        conversationId,
-        needCompact: false,
-        warnedLevel: "none",
-        warnedTurnKey: null,
-        pendingAt: 0,
-        pendingLineCount: 0,
-        lastAttemptAt: 0,
-        failCount: 0,
-        lastError: "",
-        lastPercent: 0,
-        lastTokens: 0,
-        lastExtractedLine: 0
-      },
-      dataDir
-    );
+    const savedSlot = sig.conversations && typeof sig.conversations === "object" ? sig.conversations[conversationId] : null;
+    if (savedSlot && typeof savedSlot === "object") {
+      // 从多会话分槽恢复当前会话状态，避免切换标签时丢失待压缩/熔断记录
+      signal = patchSentinelSignal({ ...savedSlot, conversationId }, dataDir);
+    } else {
+      // 切换到全新会话时自动解除旧会话遗留的熔断与待压缩状态
+      signal = patchSentinelSignal(
+        {
+          conversationId,
+          needCompact: false,
+          warnedLevel: "none",
+          warnedTurnKey: null,
+          pendingAt: 0,
+          pendingLineCount: 0,
+          lastAttemptAt: 0,
+          failCount: 0,
+          lastError: "",
+          lastPercent: 0,
+          lastTokens: 0,
+          lastExtractedLine: 0
+        },
+        dataDir
+      );
+    }
   } else if (conversationId && !signal.conversationId) {
-    signal = patchSentinelSignal({ conversationId }, dataDir);
+    const savedSlot = sig.conversations && typeof sig.conversations === "object" ? sig.conversations[conversationId] : null;
+    signal = patchSentinelSignal(savedSlot ? { ...savedSlot, conversationId } : { conversationId }, dataDir);
   }
   const activeConvId = conversationId || signal.conversationId || "";
 
@@ -148,13 +160,14 @@ export async function handleStopHook(payload = {}, options = {}) {
   if (needCompact && sentinelCfg.autoExtractToLanxi !== false) {
     try {
       const pipeline = options.runPipeline || runCompactPipeline;
+      const extractBudget = Math.min(8000, Math.max(2000, remainingBudgetMs() - 6000));
       const extracted = await pipeline(
         {
           conversationId: activeConvId,
           transcriptPath,
           lastExtractedLine: Number(signal.lastExtractedLine) || 0
         },
-        { dataDir, store }
+        { dataDir, store, llmTimeoutMs: extractBudget }
       );
       if (extracted && extracted.ok && extracted.lastExtractedAt) {
         signal = patchSentinelSignal(
@@ -206,7 +219,7 @@ export async function handleStopHook(payload = {}, options = {}) {
         commandName,
         daemonDir: options.daemonDir,
         preferredPort: Number(signal.dispatchPort) || 0,
-        timeoutMs: 20000
+        timeoutMs: Math.max(3000, Math.min(10000, remainingBudgetMs()))
       });
     } catch (err) {
       dispatchRes = { ok: false, error: String(err?.message || err) };
