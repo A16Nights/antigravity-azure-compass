@@ -2859,7 +2859,7 @@ window.addEventListener("focus", () => pollConversationFollow(true));
 
   function start() {
     mountBtn();
-    setTimeout(() => fetchUpdate(false), 600);
+    if (!window.__AGY_KIT_UPDATE_HANDLED__) setTimeout(() => fetchUpdate(false), 600);
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
   else start();
