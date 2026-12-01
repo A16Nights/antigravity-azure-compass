@@ -255,6 +255,22 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // Wave 3: 红线预警一键交接至苍蓝回廊执行脱敏抢救简报新建
+    if (req.method === "POST" && pathname === "/api/sentinel/handoff-corridor") {
+      const { writeCorridorRescueHandoff } = await import("../../lib/corridor-bridge.mjs");
+      const body = await readBody(req);
+      const sig = store.loadSentinelSignal();
+      const cid = String(body.conversationId || sig.conversationId || "").trim();
+      const resHandoff = writeCorridorRescueHandoff({
+        conversationId: cid,
+        reason: body.reason || "context_redline",
+        percent: body.percent ?? sig.lastPercent,
+        mediaBytes: body.mediaBytes ?? 0
+      });
+      sendJson(res, 200, resHandoff);
+      return;
+    }
+
     // 重置熔断：清 pending / failCount / lastError，保留 conversationId 与提炼进度
     if (req.method === "POST" && pathname === "/api/sentinel/reset") {
       store.resetSentinelBreaker();
