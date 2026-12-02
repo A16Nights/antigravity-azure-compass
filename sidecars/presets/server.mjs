@@ -46,10 +46,12 @@ const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 function isAllowedLocalOrigin(req) {
   const origin = String(req.headers?.origin || "").trim();
   const isWrite = WRITE_METHODS.has(String(req.method || "GET").toUpperCase());
+  const xrw = String(req.headers?.["x-requested-with"] || "").trim().toLowerCase();
+  const contentType = String(req.headers?.["content-type"] || "").trim().toLowerCase();
   if (!origin) {
     // 无 Origin 的写操作：在无 TOKEN 模式下必须携带自定义请求头以防跨站表单/无预检 CSRF
     if (isWrite && !TOKEN) {
-      return String(req.headers?.["x-requested-with"] || "").trim().toLowerCase() === "azure-compass";
+      return xrw === "azure-compass";
     }
     return true;
   }
@@ -63,7 +65,8 @@ function isAllowedLocalOrigin(req) {
     const isLocal = h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "[::1]";
     if (!isLocal) return false;
     if (isWrite && !TOKEN) {
-      return String(req.headers?.["x-requested-with"] || "").trim().toLowerCase() === "azure-compass";
+      // 本机同源写请求：校验 application/json 或自定义头（均会触发浏览器 CORS 预检，且兼容共享套件原生 fetch）
+      return contentType.includes("application/json") || Boolean(xrw);
     }
     return true;
   } catch {
@@ -291,7 +294,12 @@ const server = http.createServer(async (req, res) => {
       const { writeCorridorRescueHandoff } = await import("../../lib/corridor-bridge.mjs");
       const body = await readBody(req);
       const sig = store.loadSentinelSignal();
-      const cid = String(body.conversationId || sig.conversationId || "").trim();
+      const rawCid = String(body.conversationId || "").trim();
+      const cid = rawCid ? sanitizeConversationId(rawCid) : sanitizeConversationId(sig.conversationId || "");
+      if (rawCid && !cid) {
+        sendJson(res, 400, { ok: false, error: "Invalid conversationId" });
+        return;
+      }
       const resHandoff = writeCorridorRescueHandoff({
         conversationId: cid,
         reason: body.reason || "context_redline",

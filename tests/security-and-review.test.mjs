@@ -98,8 +98,15 @@ test("P0-3: PreToolUse enforces pinned readonly preset, expanded shell write blo
     );
     assert.equal(vAllowedDoc.decision, "allow");
 
-    // 3) 只读模式拦截 rm -r -f / echo x > a.js / sed -i / git commit，但放行纯只读命令 git status
-    for (const cmd of ["rm -r -f dist", "rm a.txt", "echo hack > a.js", "sed -i 's/a/b/' x.txt", "git commit -m x"]) {
+    // 3) 只读模式拦截真实写/破坏命令，但绝不误杀 =>、->、算术 > 及引号内搜索词
+    for (const cmd of [
+      "rm -r -f dist",
+      "rm a.txt",
+      "echo hack > a.js",
+      "sed -i 's/a/b/' x.txt",
+      "git commit -m x",
+      "node -e \"require('fs').writeFileSync('a.txt','1')\""
+    ]) {
       const v = evaluateToolPolicy({
         toolName: "run_command",
         args: { CommandLine: cmd },
@@ -108,13 +115,22 @@ test("P0-3: PreToolUse enforces pinned readonly preset, expanded shell write blo
       });
       assert.equal(v.decision, "deny", `readonly must block shell command: ${cmd}`);
     }
-    const vReadOnlyCmd = evaluateToolPolicy({
-      toolName: "run_command",
-      args: { CommandLine: "git status -s" },
-      preset: reviewPreset,
-      cfg: { toolPolicyGuard: { enabled: true } }
-    });
-    assert.equal(vReadOnlyCmd.decision, "allow");
+    for (const safeCmd of [
+      "git status -s",
+      'node -e "console.log([1,2,3].map(x => x * 2))"',
+      'git log -n 5 --format="%h -> %s"',
+      'python3 -c "print(5 > 3)"',
+      'grep -n "foo => bar" src/index.js',
+      'rg "rm -rf" tests/'
+    ]) {
+      const v = evaluateToolPolicy({
+        toolName: "run_command",
+        args: { CommandLine: safeCmd },
+        preset: reviewPreset,
+        cfg: { toolPolicyGuard: { enabled: true } }
+      });
+      assert.equal(v.decision, "allow", `readonly must NOT false-positive on safe command: ${safeCmd}`);
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -213,6 +229,30 @@ test("P1-1 & P1-3: PreInvocation preserves sentinel slots across session switche
     );
     assert.equal(dec.skip, false);
     assert.equal(dec.effectivePreset.anchor, "[Pinned Anchor]");
+
+    // 3) userTurnKey 缺省为 null 时，短时间窗内递增 invocationNum 视为同轮去重，超过时间窗后正常推进新一轮不永久锁死
+    const baseNow = Date.now();
+    const pNull = { id: "std", name: "Std", soulCard: "", anchor: "[Std Anchor]" };
+    const n1 = evaluateSteppedAnchor(
+      { conversationId: "conv-null-turn", userTurnKey: null, invocationNum: 1, anchorInterval: 1, preset: pNull, nowMs: baseNow },
+      { dataDir: tmp }
+    );
+    assert.equal(n1.skip, false);
+    assert.equal(n1.turnCount, 1);
+
+    const n2SameTurn = evaluateSteppedAnchor(
+      { conversationId: "conv-null-turn", userTurnKey: null, invocationNum: 2, anchorInterval: 1, preset: pNull, nowMs: baseNow + 3000 },
+      { dataDir: tmp }
+    );
+    assert.equal(n2SameTurn.skip, true);
+    assert.equal(n2SameTurn.turnCount, 1);
+
+    const n3NewTurn = evaluateSteppedAnchor(
+      { conversationId: "conv-null-turn", userTurnKey: null, invocationNum: 3, anchorInterval: 1, preset: pNull, nowMs: baseNow + 30000 },
+      { dataDir: tmp }
+    );
+    assert.equal(n3NewTurn.skip, false);
+    assert.equal(n3NewTurn.turnCount, 2);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
