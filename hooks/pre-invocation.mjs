@@ -54,6 +54,11 @@ import { isExternalModel } from "../lib/external-model-guard.mjs";
 import { formatMb, summarizeMediaCounts } from "../lib/media-guard.mjs";
 import { buildPostCompactRehydration } from "../lib/transcript-telemetry.mjs";
 import { recordTurnStart } from "../lib/quota-telemetry.mjs";
+import {
+  evaluateSteppedAnchor,
+  formatWarmupBlock,
+  getSessionPin
+} from "../lib/session-pinning.mjs";
 
 const LEVEL_RANK = { none: 0, ok: 0, warn: 1, critical: 2 };
 
@@ -134,8 +139,11 @@ export async function handlePreInvocation(input = {}, options = {}) {
     }
   }
 
-  // ---------- 0) 全局 AGENTS.md 热更新（所有模型生效，变更单次热推，未变 0 开销） ----------
-  if (conversationId) {
+  // ---------- 0) 全局 AGENTS.md 热更新（若开启会话快照锁定且未允许老窗热推，则跳过已锁定老会话以保前缀缓存） ----------
+  const sessionPinningEnabled = cfg.sessionPinningEnabled !== false;
+  const hasExistingPin = Boolean(conversationId && getSessionPin(conversationId, { dataDir }));
+  const allowAgentsHotSync = !sessionPinningEnabled || Boolean(cfg.agentsHotSyncInPinnedSession) || !hasExistingPin;
+  if (conversationId && allowAgentsHotSync) {
     const agentsSync = evaluateAgentsHotSync(conversationId, {
       agentsPath: options.agentsPath,
       dataDir,
@@ -146,17 +154,27 @@ export async function handlePreInvocation(input = {}, options = {}) {
     }
   }
 
-  // ---------- 1) 预设锚点（仅对外接模型生效 + 回合级去重；若魂匣为当前工作区绑定了不同人设则自动礼让） ----------
-  if (cfg.perTurnReinforce && isExternalModel(input, { customModelsPath: options.customModelsPath })) {
+  // ---------- 1) 预设锚点（外接模型生效 + 会话快照锁定 + 阶梯定锚接力；若魂匣工作区绑定了不同人设则礼让） ----------
+  const externalModel = isExternalModel(input, { customModelsPath: options.customModelsPath });
+  let injectedPresetAnchorThisTurn = false;
+  if (cfg.perTurnReinforce && externalModel) {
     const active = store.getActivePreset();
     if (active && active.anchor && !hasConflictingSoulWorkspaceOverride(input, active.soulCard)) {
-      const fingerprint = `preset:${active.id}|${sha256Short(active.anchor)}`;
-      const decision = evaluateTurnDedup(
-        { conversationId, userTurnKey, invocationNum, fingerprint },
-        dataDir
+      const anchorDecision = evaluateSteppedAnchor(
+        {
+          conversationId,
+          userTurnKey,
+          invocationNum,
+          anchorInterval: cfg.anchorInterval ?? 1,
+          preset: active,
+          sessionPinningEnabled
+        },
+        { dataDir }
       );
-      if (!decision.skip) {
-        parts.push(active.anchor);
+      const eff = anchorDecision.effectivePreset || active;
+      if (!anchorDecision.skip && eff?.anchor && !hasConflictingSoulWorkspaceOverride(input, eff.soulCard)) {
+        parts.push(eff.anchor);
+        injectedPresetAnchorThisTurn = true;
       }
     }
   }
@@ -217,6 +235,33 @@ export async function handlePreInvocation(input = {}, options = {}) {
         });
         if (rehydrationText) {
           parts.push(rehydrationText);
+        }
+        // /compact 后立即补锚一次预设（若配置了 Warmup 范例则一并回注）
+        const activeForReanchor = store.getActivePreset();
+        const pinnedRec = getSessionPin(conversationId, { dataDir });
+        const targetPreset =
+          sessionPinningEnabled && pinnedRec?.preset?.anchor ? pinnedRec.preset : activeForReanchor;
+        if (targetPreset?.anchor && !hasConflictingSoulWorkspaceOverride(input, targetPreset.soulCard)) {
+          const compactAnchorDecision = evaluateSteppedAnchor(
+            {
+              conversationId,
+              userTurnKey,
+              invocationNum,
+              anchorInterval: cfg.anchorInterval ?? 1,
+              checkpointMarker: status.checkpointMarker,
+              preset: targetPreset,
+              sessionPinningEnabled
+            },
+            { dataDir }
+          );
+          if (!compactAnchorDecision.skip && !injectedPresetAnchorThisTurn) {
+            parts.push(targetPreset.anchor);
+            injectedPresetAnchorThisTurn = true;
+          }
+          const warmupBlock = formatWarmupBlock(targetPreset.warmupExamples);
+          if (warmupBlock) {
+            parts.push(warmupBlock);
+          }
         }
         patchSentinelSignal(
           {

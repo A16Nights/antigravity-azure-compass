@@ -1032,10 +1032,23 @@
   </div>
 
   <div id="viewPresets">
-  <div class="toolbar">
+  <div class="toolbar" style="flex-wrap:wrap;gap:8px 14px;">
     <label class="toggle-label">
       <input type="checkbox" id="chkReinforce" />
-      <span>开启每轮 PreInvocation 前置强化（仅对外接模型生效，Antigravity内部模型自动跳过）</span>
+      <span>开启 PreInvocation 前置强化（仅对外接模型生效，内部模型自动跳过）</span>
+    </label>
+    <label class="toggle-label" title="开启后，正在运行的老会话将锁定开局预设与规则快照，避免修改磁盘配置导致中途破前缀缓存">
+      <input type="checkbox" id="chkSessionPin" />
+      <span>会话快照锁定（保缓存）</span>
+    </label>
+    <label class="toggle-label" style="gap:6px;">
+      <span>定锚步频</span>
+      <select id="selAnchorInterval" style="font-size:12px;padding:2px 6px;border-radius:6px;background:var(--card-bg,rgba(255,255,255,.06));color:inherit;border:1px solid var(--border,rgba(255,255,255,.15));">
+        <option value="1">每轮（1 轮）</option>
+        <option value="8">每 8 轮</option>
+        <option value="12">每 12 轮（推荐）</option>
+        <option value="24">每 24 轮（长程保缓存）</option>
+      </select>
     </label>
     <span id="statusText" style="font-size:11px;color:var(--muted);">加载中...</span>
   </div>
@@ -1328,8 +1341,12 @@
         <input id="fSoul" placeholder="例如：默认助手 或 冷静工程助手" />
       </div>
       <div class="field">
-        <label>每轮注入的底层锚点（PreInvocation 提示词）</label>
+        <label>每轮/阶梯注入的底层锚点（PreInvocation 提示词）</label>
         <textarea id="fAnchor" placeholder="写明核心身份锚或行为强约束..."></textarea>
+      </div>
+      <div class="field">
+        <label>开局 / /compact 后行为范例（Warmup，可选，仅首次与压缩后注入）</label>
+        <textarea id="fWarmup" placeholder="可选：放 1~2 组精炼的决策/交付范例，帮助新会话开局立刻进入状态..." style="min-height:64px;"></textarea>
       </div>
       <div class="modal-actions">
         <button id="btnCancel">取消</button>
@@ -1462,6 +1479,10 @@ function render() {
 
 function renderInner() {
   document.getElementById("chkReinforce").checked = state.perTurnReinforce;
+  const chkPin = document.getElementById("chkSessionPin");
+  if (chkPin) chkPin.checked = state.sessionPinningEnabled !== false;
+  const selInt = document.getElementById("selAnchorInterval");
+  if (selInt) selInt.value = String(state.anchorInterval || 1);
   const active = state.presets.find((p) => p.id === state.activeId);
   document.getElementById("statusText").textContent = active ? `当前：${active.name}` : "";
   try { window.AzureTone?.applySeed(active ? (active.soulCard || active.id || active.name) : "standard"); } catch {}
@@ -1724,6 +1745,8 @@ function openModal(preset = null) {
   document.getElementById("fDesc").value = preset ? preset.description : "";
   document.getElementById("fSoul").value = preset ? (preset.soulCard || "") : "";
   document.getElementById("fAnchor").value = preset ? (preset.anchor || "") : "";
+  const fWarmup = document.getElementById("fWarmup");
+  if (fWarmup) fWarmup.value = preset ? (preset.warmupExamples || "") : "";
   document.getElementById("modalMask").classList.add("open");
 }
 
@@ -1732,10 +1755,42 @@ function closeModal() {
 }
 
 document.getElementById("chkReinforce").onchange = async (e) => {
-  await api("/api/toggle", { method: "POST", body: JSON.stringify({ perTurnReinforce: e.target.checked }) });
-  state.perTurnReinforce = e.target.checked;
-  showToast(e.target.checked ? "已开启每轮前置强化" : "已关闭每轮前置强化");
+  try {
+    await api("/api/toggle", { method: "POST", body: JSON.stringify({ perTurnReinforce: e.target.checked }) });
+    state.perTurnReinforce = e.target.checked;
+    showToast(e.target.checked ? "已开启前置强化" : "已关闭前置强化");
+  } catch (err) {
+    e.target.checked = Boolean(state.perTurnReinforce);
+    showToast(err.message || "更新失败");
+  }
 };
+const _chkPinEl = document.getElementById("chkSessionPin");
+if (_chkPinEl) {
+  _chkPinEl.onchange = async (e) => {
+    try {
+      await api("/api/toggle", { method: "POST", body: JSON.stringify({ sessionPinningEnabled: e.target.checked }) });
+      state.sessionPinningEnabled = e.target.checked;
+      showToast(e.target.checked ? "已开启会话级快照锁定（保缓存）" : "已关闭会话级快照锁定");
+    } catch (err) {
+      e.target.checked = state.sessionPinningEnabled !== false;
+      showToast(err.message || "更新失败");
+    }
+  };
+}
+const _selIntEl = document.getElementById("selAnchorInterval");
+if (_selIntEl) {
+  _selIntEl.onchange = async (e) => {
+    const val = Number(e.target.value) || 1;
+    try {
+      await api("/api/toggle", { method: "POST", body: JSON.stringify({ anchorInterval: val }) });
+      state.anchorInterval = val;
+      showToast(val === 1 ? "定锚步频：每轮" : `定锚步频：每 ${val} 轮（阶梯保缓存）`);
+    } catch (err) {
+      e.target.value = String(state.anchorInterval || 1);
+      showToast(err.message || "更新失败");
+    }
+  };
+}
 
 async function saveSentinel() {
   if (_rendering) return;
@@ -1877,7 +1932,8 @@ document.getElementById("btnSave").onclick = async () => {
         name: document.getElementById("fName").value,
         description: document.getElementById("fDesc").value,
         soulCard: document.getElementById("fSoul").value,
-        anchor: document.getElementById("fAnchor").value
+        anchor: document.getElementById("fAnchor").value,
+        warmupExamples: (document.getElementById("fWarmup")?.value || "").trim()
       })
     });
     closeModal();

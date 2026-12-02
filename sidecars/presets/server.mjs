@@ -216,6 +216,9 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 200, {
         activeId: cfg.activeId,
         perTurnReinforce: cfg.perTurnReinforce,
+        anchorInterval: cfg.anchorInterval,
+        sessionPinningEnabled: cfg.sessionPinningEnabled,
+        agentsHotSyncInPinnedSession: cfg.agentsHotSyncInPinnedSession,
         sentinel: cfg.sentinel,
         session,
         quotaSummary,
@@ -287,8 +290,14 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "POST" && pathname === "/api/toggle") {
       const body = await readBody(req);
-      const cfg = store.setPerTurnReinforce(body.perTurnReinforce);
-      sendJson(res, 200, { ok: true, perTurnReinforce: cfg.perTurnReinforce });
+      const cfg = store.updateAnchorPolicy(body || {});
+      sendJson(res, 200, {
+        ok: true,
+        perTurnReinforce: cfg.perTurnReinforce,
+        anchorInterval: cfg.anchorInterval,
+        sessionPinningEnabled: cfg.sessionPinningEnabled,
+        agentsHotSyncInPinnedSession: cfg.agentsHotSyncInPinnedSession
+      });
       return;
     }
 

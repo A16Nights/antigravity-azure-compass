@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { PresetStore } from "../lib/store.mjs";
 import { registerAgentsSessionStart } from "../lib/agents-sync.mjs";
+import { pinSessionPreset, formatWarmupBlock, getSessionPin } from "../lib/session-pinning.mjs";
 
 function hasConflictingSoulWorkspaceOverride(input, presetSoulCard) {
   if (!presetSoulCard) return false;
@@ -68,12 +69,26 @@ async function main() {
     } catch {}
   }
   const conversationId = String(input.conversationId || input.conversation_id || "").trim();
+  const initSteps = Number(input.initialNumSteps ?? input.initial_num_steps ?? 0);
+  const isResumedSession = Number.isFinite(initSteps) && initSteps > 0;
+
   if (conversationId) {
     registerAgentsSessionStart(conversationId);
   }
 
   const store = new PresetStore();
-  const active = store.getActivePreset();
+  const cfg = store.getConfig();
+  const existingPin = conversationId ? getSessionPin(conversationId) : null;
+  // 重启恢复进行中老会话时，不重复注入整段开场锚点与 Warmup，避免破坏前缀缓存
+  if (isResumedSession && existingPin?.sessionStartInjected) {
+    process.stdout.write("{}\n");
+    return;
+  }
+
+  const active =
+    cfg.sessionPinningEnabled !== false && existingPin?.preset?.anchor
+      ? existingPin.preset
+      : store.getActivePreset();
   if (!active || !active.anchor) {
     process.stdout.write("{}\n");
     return;
@@ -83,11 +98,22 @@ async function main() {
     process.stdout.write("{}\n");
     return;
   }
+
+  if (conversationId && cfg.sessionPinningEnabled !== false) {
+    pinSessionPreset(conversationId, active, { sessionStartInjected: true });
+  }
+
+  const warmupBlock = formatWarmupBlock(active.warmupExamples);
+  const msgParts = [`[Agent 预设已加载：${active.name} (${active.id})]\n${active.anchor}`];
+  if (warmupBlock) {
+    msgParts.push(warmupBlock);
+  }
+
   const output = {
     injectSteps: [
       {
         systemMessage: {
-          systemMessage: `[Agent 预设已加载：${active.name} (${active.id})]\n${active.anchor}`
+          systemMessage: msgParts.join("\n\n")
         }
       }
     ]
