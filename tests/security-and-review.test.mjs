@@ -102,6 +102,8 @@ test("P0-3: PreToolUse enforces pinned readonly preset, expanded shell write blo
     for (const cmd of [
       "rm -r -f dist",
       "rm a.txt",
+      'rm "secret.txt"',
+      "rm 'secret.txt'",
       "echo hack > a.js",
       "sed -i 's/a/b/' x.txt",
       "git commit -m x",
@@ -230,8 +232,8 @@ test("P1-1 & P1-3: PreInvocation preserves sentinel slots across session switche
     assert.equal(dec.skip, false);
     assert.equal(dec.effectivePreset.anchor, "[Pinned Anchor]");
 
-    // 3) userTurnKey 缺省为 null 时，短时间窗内递增 invocationNum 视为同轮去重，超过时间窗后正常推进新一轮不永久锁死
-    const baseNow = Date.now();
+    // 3) userTurnKey 缺省为 null 时，短时间窗内递增 invocationNum 视为同轮去重，超过时间窗后正常推进新一轮不永久锁死（使用固定历史时间戳验证 nowMs 一致性）
+    const baseNow = 1700000000000;
     const pNull = { id: "std", name: "Std", soulCard: "", anchor: "[Std Anchor]" };
     const n1 = evaluateSteppedAnchor(
       { conversationId: "conv-null-turn", userTurnKey: null, invocationNum: 1, anchorInterval: 1, preset: pNull, nowMs: baseNow },
