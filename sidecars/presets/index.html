@@ -1380,7 +1380,11 @@ function showToast(msg) {
 
 async function api(path, opts = {}) {
   const tok = new URLSearchParams(location.search).get("token") || "";
-  const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
+  const headers = {
+    "Content-Type": "application/json",
+    "X-Requested-With": "azure-compass",
+    ...(opts.headers || {})
+  };
   if (tok) headers["X-Codeium-Sidecar-Token"] = tok;
   const res = await fetch(path, { ...opts, headers });
   const data = await res.json().catch(() => ({}));

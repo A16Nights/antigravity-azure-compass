@@ -6,7 +6,14 @@
 //  3) 自动派发 /compact：严格满足 needCompact && 无 pending && 未熔断 && 冷却已过 时才派发，防止重复触发
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { PresetStore, BRAIN_DIR, loadSentinelSignal, patchSentinelSignal } from "../lib/store.mjs";
+import {
+  PresetStore,
+  BRAIN_DIR,
+  loadSentinelSignal,
+  patchSentinelSignal,
+  switchSentinelConversation,
+  resolveSafeTranscriptPath
+} from "../lib/store.mjs";
 import { runCompactPipeline } from "../lib/compactor.mjs";
 import { dispatchSlashCommand } from "../lib/ls-client.mjs";
 import { recordTurnEnd } from "../lib/quota-telemetry.mjs";
@@ -14,10 +21,7 @@ import { recordTurnEnd } from "../lib/quota-telemetry.mjs";
 export const SETTLE_MS = 90000;
 
 function resolveTranscriptPath(conversationId, options = {}) {
-  const convId = String(conversationId || "").trim();
-  if (!convId) return "";
-  const brainDir = options.brainDir || BRAIN_DIR;
-  return path.join(brainDir, convId, ".system_generated", "logs", "transcript.jsonl");
+  return resolveSafeTranscriptPath(conversationId, options.brainDir || BRAIN_DIR);
 }
 
 function readStdin() {
@@ -80,36 +84,7 @@ export async function handleStopHook(payload = {}, options = {}) {
   const sentinelCfg = cfg.sentinel || {};
   if (!sentinelCfg.enabled) return { skipped: "sentinel_disabled" };
 
-  let signal = { ...sig };
-  if (conversationId && signal.conversationId && signal.conversationId !== conversationId) {
-    const savedSlot = sig.conversations && typeof sig.conversations === "object" ? sig.conversations[conversationId] : null;
-    if (savedSlot && typeof savedSlot === "object") {
-      // 从多会话分槽恢复当前会话状态，避免切换标签时丢失待压缩/熔断记录
-      signal = patchSentinelSignal({ ...savedSlot, conversationId }, dataDir);
-    } else {
-      // 切换到全新会话时自动解除旧会话遗留的熔断与待压缩状态
-      signal = patchSentinelSignal(
-        {
-          conversationId,
-          needCompact: false,
-          warnedLevel: "none",
-          warnedTurnKey: null,
-          pendingAt: 0,
-          pendingLineCount: 0,
-          lastAttemptAt: 0,
-          failCount: 0,
-          lastError: "",
-          lastPercent: 0,
-          lastTokens: 0,
-          lastExtractedLine: 0
-        },
-        dataDir
-      );
-    }
-  } else if (conversationId && !signal.conversationId) {
-    const savedSlot = sig.conversations && typeof sig.conversations === "object" ? sig.conversations[conversationId] : null;
-    signal = patchSentinelSignal(savedSlot ? { ...savedSlot, conversationId } : { conversationId }, dataDir);
-  }
+  let signal = conversationId ? switchSentinelConversation(conversationId, dataDir) : { ...sig };
   const activeConvId = conversationId || signal.conversationId || "";
 
   const maxRetries = Math.max(1, Number(sentinelCfg.maxRetries) || 3);

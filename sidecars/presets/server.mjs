@@ -10,7 +10,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
-import { PresetStore, CONFIG_PATH } from "../../lib/store.mjs";
+import { PresetStore, CONFIG_PATH, sanitizeConversationId } from "../../lib/store.mjs";
 import { AgentsSyncStore } from "../../lib/agents-sync.mjs";
 import {
   getInstalledPluginsSnapshot,
@@ -41,13 +41,31 @@ const TOKEN = (
 const store = new PresetStore();
 const agentsStore = new AgentsSyncStore();
 
+const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
 function isAllowedLocalOrigin(req) {
   const origin = String(req.headers?.origin || "").trim();
-  if (!origin || origin === "null") return true;
+  const isWrite = WRITE_METHODS.has(String(req.method || "GET").toUpperCase());
+  if (!origin) {
+    // 无 Origin 的写操作：在无 TOKEN 模式下必须携带自定义请求头以防跨站表单/无预检 CSRF
+    if (isWrite && !TOKEN) {
+      return String(req.headers?.["x-requested-with"] || "").trim().toLowerCase() === "azure-compass";
+    }
+    return true;
+  }
+  // 严禁对写操作放行 Origin: null（可被恶意页面通过 <iframe sandbox> 构造 CSRF）
+  if (origin === "null") {
+    return !isWrite;
+  }
   try {
     const u = new URL(origin);
     const h = u.hostname.toLowerCase();
-    return h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "[::1]";
+    const isLocal = h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "[::1]";
+    if (!isLocal) return false;
+    if (isWrite && !TOKEN) {
+      return String(req.headers?.["x-requested-with"] || "").trim().toLowerCase() === "azure-compass";
+    }
+    return true;
   } catch {
     return false;
   }
@@ -208,7 +226,12 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && pathname === "/api/state") {
       const cfg = store.getConfig();
       const presets = store.getAllPresets();
-      const reqCid = String(url.searchParams.get("conversationId") || "").trim();
+      const rawCid = String(url.searchParams.get("conversationId") || "").trim();
+      const reqCid = rawCid ? sanitizeConversationId(rawCid) : "";
+      if (rawCid && !reqCid) {
+        sendJson(res, 400, { ok: false, error: "Invalid conversationId" });
+        return;
+      }
       const [session, quotaSummary] = await Promise.all([
         store.inspectLatestSessionLive(reqCid, { timeoutMs: 1200 }),
         fetchLiveQuotaSummary({ timeoutMs: 1000, force: false }).catch(() => ({ ok: false, groups: [] }))
@@ -251,7 +274,12 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "POST" && pathname === "/api/sentinel") {
       const body = await readBody(req);
-      const reqCid = String(body.conversationId || url.searchParams.get("conversationId") || "").trim();
+      const rawCid = String(body.conversationId || url.searchParams.get("conversationId") || "").trim();
+      const reqCid = rawCid ? sanitizeConversationId(rawCid) : "";
+      if (rawCid && !reqCid) {
+        sendJson(res, 400, { ok: false, error: "Invalid conversationId" });
+        return;
+      }
       const sentinel = store.updateSentinel(body);
       const session = await store.inspectLatestSessionLive(reqCid, { timeoutMs: 1200 });
       sendJson(res, 200, { ok: true, sentinel, session });

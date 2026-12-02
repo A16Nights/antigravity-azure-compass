@@ -5,9 +5,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { PresetStore, BRAIN_DIR } from "../lib/store.mjs";
+import { PresetStore, BRAIN_DIR, resolveSafeTranscriptPath } from "../lib/store.mjs";
 import { evaluateMediaRead, isMediaExtension } from "../lib/media-guard.mjs";
 import { evaluateToolPolicy } from "../lib/tool-policy.mjs";
+import { getSessionPin } from "../lib/session-pinning.mjs";
 
 function readStdin() {
   return new Promise((resolve) => {
@@ -20,11 +21,8 @@ function readStdin() {
 }
 
 function resolveTranscriptPath(conversationId, brainDir = BRAIN_DIR) {
-  const convId = String(conversationId || "").trim();
-  if (convId) {
-    const candidate = path.join(brainDir, convId, ".system_generated", "logs", "transcript.jsonl");
-    if (fs.existsSync(candidate)) return candidate;
-  }
+  const candidate = resolveSafeTranscriptPath(conversationId, brainDir);
+  if (candidate && fs.existsSync(candidate)) return candidate;
   return "";
 }
 
@@ -97,8 +95,14 @@ export function handlePreToolUse(payload = {}, options = {}) {
   const store = options.store || new PresetStore();
   const cfg = store.getConfig();
 
-  // 1) 预设硬性工具权限围栏（只读模式拦写工具与破坏性命令）
-  const activePreset = typeof store.getActivePreset === "function" ? store.getActivePreset() : null;
+  // 1) 预设硬性工具权限围栏（遵循会话级快照锁定：若本会话锁定在 review，全局切走也不失效）
+  const sessionPinningEnabled = cfg.sessionPinningEnabled !== false;
+  const pinnedRec =
+    sessionPinningEnabled && info.conversationId
+      ? getSessionPin(info.conversationId, { dataDir: options.dataDir })
+      : null;
+  const livePreset = typeof store.getActivePreset === "function" ? store.getActivePreset() : null;
+  const activePreset = pinnedRec?.preset?.id ? pinnedRec.preset : livePreset;
   const policyVerdict = evaluateToolPolicy({
     toolName: info.toolName,
     args: info.args,

@@ -45,9 +45,9 @@ function hasConflictingSoulWorkspaceOverride(input, presetSoulCard) {
 }
 import {
   PresetStore,
-  evaluateTurnDedup,
   loadSentinelSignal,
-  patchSentinelSignal
+  patchSentinelSignal,
+  switchSentinelConversation
 } from "../lib/store.mjs";
 import { evaluateAgentsHotSync } from "../lib/agents-sync.mjs";
 import { isExternalModel } from "../lib/external-model-guard.mjs";
@@ -70,14 +70,6 @@ function readStdin() {
     process.stdin.on("end", () => resolve(data.trim()));
     process.stdin.on("error", () => resolve(""));
   });
-}
-
-function sha256Short(text) {
-  try {
-    return crypto.createHash("sha256").update(String(text ?? "")).digest("hex").slice(0, 16);
-  } catch {
-    return "";
-  }
 }
 
 function normalizeTurnKey(value) {
@@ -154,67 +146,20 @@ export async function handlePreInvocation(input = {}, options = {}) {
     }
   }
 
-  // ---------- 1) 预设锚点（外接模型生效 + 会话快照锁定 + 阶梯定锚接力；若魂匣工作区绑定了不同人设则礼让） ----------
-  const externalModel = isExternalModel(input, { customModelsPath: options.customModelsPath });
-  let injectedPresetAnchorThisTurn = false;
-  if (cfg.perTurnReinforce && externalModel) {
-    const active = store.getActivePreset();
-    if (active && active.anchor && !hasConflictingSoulWorkspaceOverride(input, active.soulCard)) {
-      const anchorDecision = evaluateSteppedAnchor(
-        {
-          conversationId,
-          userTurnKey,
-          invocationNum,
-          anchorInterval: cfg.anchorInterval ?? 1,
-          preset: active,
-          sessionPinningEnabled
-        },
-        { dataDir }
-      );
-      const eff = anchorDecision.effectivePreset || active;
-      if (!anchorDecision.skip && eff?.anchor && !hasConflictingSoulWorkspaceOverride(input, eff.soulCard)) {
-        parts.push(eff.anchor);
-        injectedPresetAnchorThisTurn = true;
-      }
-    }
-  }
-
-  // ---------- 2) 上下文监测 ----------
+  // ---------- 0.5) 先切好上下文监测槽位并探查 /compact 状态（避免切换窗口抹除旧槽位，且把常规/压缩补锚合并为单次决策） ----------
+  let status = { found: false };
+  let freshCompactMarker = "";
+  let shouldRunCompactRehydration = false;
+  let curSigForRehydration = null;
   if (cfg.sentinel && cfg.sentinel.enabled) {
-    // 切换到新会话时自动解除旧会话遗留的熔断与待压缩状态
     if (conversationId) {
-      const prevSig = loadSentinelSignal(dataDir);
-      if (prevSig.conversationId && prevSig.conversationId !== conversationId) {
-        patchSentinelSignal(
-          {
-            conversationId,
-            needCompact: false,
-            warnedLevel: "none",
-            warnedTurnKey: null,
-            pendingAt: 0,
-            pendingLineCount: 0,
-            lastAttemptAt: 0,
-            failCount: 0,
-            lastError: "",
-            lastPercent: 0,
-            lastTokens: 0,
-            lastExtractedLine: 0,
-            lastExtractedBullets: [],
-            rehydratedCheckpoint: "",
-            mediaWarnedLevel: "none",
-            mediaWarnedTurnKey: null
-          },
-          dataDir
-        );
-      }
+      switchSentinelConversation(conversationId, dataDir);
     }
-
-    const status =
+    status =
       typeof store.inspectLatestSessionLive === "function"
         ? await store.inspectLatestSessionLive(conversationId, { timeoutMs: 900 })
         : store.inspectLatestSession(conversationId);
 
-    // ---------- 2.1) /compact 后自动无损回注（仅压缩后第一轮触发一次，不重复污染前缀） ----------
     if (
       status.found &&
       status.compacted &&
@@ -222,56 +167,15 @@ export async function handlePreInvocation(input = {}, options = {}) {
       cfg.sentinel.autoRehydrateAfterCompact !== false &&
       conversationId
     ) {
-      const curSig = loadSentinelSignal(dataDir);
-      const sameConv = !curSig.conversationId || curSig.conversationId === conversationId;
+      curSigForRehydration = loadSentinelSignal(dataDir);
+      const sameConv = !curSigForRehydration.conversationId || curSigForRehydration.conversationId === conversationId;
       const alreadyRehydrated =
-        sameConv && String(curSig.rehydratedCheckpoint || "") === String(status.checkpointMarker);
-      // 仅在压缩后刚开始续聊（CHECKPOINT 之后尚未产生多轮回复，<=1 轮）时注入，避免首次打开历史已压缩老会话时误触发
+        sameConv && String(curSigForRehydration.rehydratedCheckpoint || "") === String(status.checkpointMarker);
       const isFreshAfterCompact = Number(status.plannerTurnsAfterCheckpoint || 0) <= 1;
       if (!alreadyRehydrated && isFreshAfterCompact) {
-        const rehydrationText = buildPostCompactRehydration(status.transcriptPath, {
-          lastBullets: sameConv ? curSig.lastExtractedBullets || [] : [],
-          lastExtractedAt: sameConv ? curSig.lastExtractedAt || "" : ""
-        });
-        if (rehydrationText) {
-          parts.push(rehydrationText);
-        }
-        // /compact 后立即补锚一次预设（若配置了 Warmup 范例则一并回注）
-        const activeForReanchor = store.getActivePreset();
-        const pinnedRec = getSessionPin(conversationId, { dataDir });
-        const targetPreset =
-          sessionPinningEnabled && pinnedRec?.preset?.anchor ? pinnedRec.preset : activeForReanchor;
-        if (targetPreset?.anchor && !hasConflictingSoulWorkspaceOverride(input, targetPreset.soulCard)) {
-          const compactAnchorDecision = evaluateSteppedAnchor(
-            {
-              conversationId,
-              userTurnKey,
-              invocationNum,
-              anchorInterval: cfg.anchorInterval ?? 1,
-              checkpointMarker: status.checkpointMarker,
-              preset: targetPreset,
-              sessionPinningEnabled
-            },
-            { dataDir }
-          );
-          if (!compactAnchorDecision.skip && !injectedPresetAnchorThisTurn) {
-            parts.push(targetPreset.anchor);
-            injectedPresetAnchorThisTurn = true;
-          }
-          const warmupBlock = formatWarmupBlock(targetPreset.warmupExamples);
-          if (warmupBlock) {
-            parts.push(warmupBlock);
-          }
-        }
-        patchSentinelSignal(
-          {
-            conversationId,
-            rehydratedCheckpoint: status.checkpointMarker
-          },
-          dataDir
-        );
+        shouldRunCompactRehydration = true;
+        freshCompactMarker = String(status.checkpointMarker);
       } else if (!alreadyRehydrated) {
-        // 老会话此前早已压缩并继续聊了很多轮，直接标记已同步，避免后续反复判断
         patchSentinelSignal(
           {
             conversationId,
@@ -280,6 +184,58 @@ export async function handlePreInvocation(input = {}, options = {}) {
           dataDir
         );
       }
+    }
+  }
+
+  // ---------- 1) 预设锚点（外接模型生效 + 会话快照锁定 + 阶梯定锚接力 + /compact 单次合并补锚） ----------
+  const externalModel = isExternalModel(input, { customModelsPath: options.customModelsPath });
+  if (cfg.perTurnReinforce && externalModel) {
+    const active = store.getActivePreset();
+    const pinnedRec = sessionPinningEnabled && conversationId ? getSessionPin(conversationId, { dataDir }) : null;
+    const candidatePreset = pinnedRec?.preset?.anchor ? pinnedRec.preset : active;
+    if (candidatePreset && candidatePreset.anchor && !hasConflictingSoulWorkspaceOverride(input, candidatePreset.soulCard)) {
+      const anchorDecision = evaluateSteppedAnchor(
+        {
+          conversationId,
+          userTurnKey,
+          invocationNum,
+          anchorInterval: cfg.anchorInterval ?? 1,
+          checkpointMarker: freshCompactMarker,
+          preset: active,
+          sessionPinningEnabled
+        },
+        { dataDir }
+      );
+      const eff = anchorDecision.effectivePreset || candidatePreset;
+      if (!anchorDecision.skip && eff?.anchor && !hasConflictingSoulWorkspaceOverride(input, eff.soulCard)) {
+        parts.push(eff.anchor);
+        if (anchorDecision.includeWarmup) {
+          const warmupBlock = formatWarmupBlock(eff.warmupExamples);
+          if (warmupBlock) parts.push(warmupBlock);
+        }
+      }
+    }
+  }
+
+  // ---------- 2) 上下文监测 ----------
+  if (cfg.sentinel && cfg.sentinel.enabled) {
+    // ---------- 2.1) /compact 后自动无损回注（仅压缩后第一轮触发一次，不重复污染前缀） ----------
+    if (shouldRunCompactRehydration && curSigForRehydration) {
+      const sameConv = !curSigForRehydration.conversationId || curSigForRehydration.conversationId === conversationId;
+      const rehydrationText = buildPostCompactRehydration(status.transcriptPath, {
+        lastBullets: sameConv ? curSigForRehydration.lastExtractedBullets || [] : [],
+        lastExtractedAt: sameConv ? curSigForRehydration.lastExtractedAt || "" : ""
+      });
+      if (rehydrationText) {
+        parts.push(rehydrationText);
+      }
+      patchSentinelSignal(
+        {
+          conversationId,
+          rehydratedCheckpoint: status.checkpointMarker
+        },
+        dataDir
+      );
     }
 
     if (status.found && (status.level === "critical" || status.level === "warn")) {
