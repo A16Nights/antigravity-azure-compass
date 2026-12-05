@@ -2356,7 +2356,7 @@ agentsEditorEl.addEventListener("keydown", (e) => {
 
 document.getElementById("btnSnapModalClose").onclick = closeSnapshotDiffModal;
 document.getElementById("snapshotModalMask").onclick = (e) => {
-  if (e.target === e.currentTarget) closeSnapshotDiffModal();
+  // 禁止点击遮罩误关弹窗（防止框选文字拖出窗口时误关）
 };
 document.getElementById("btnSnapModalRollback").onclick = () => {
   closeSnapshotDiffModal();
@@ -2364,7 +2364,7 @@ document.getElementById("btnSnapModalRollback").onclick = () => {
 };
 document.getElementById("btnRollbackCancel").onclick = closeRollbackConfirm;
 document.getElementById("rollbackModalMask").onclick = (e) => {
-  if (e.target === e.currentTarget) closeRollbackConfirm();
+  // 禁止点击遮罩误关弹窗（防止框选文字拖出窗口时误关）
 };
 document.getElementById("btnRollbackOk").onclick = async () => {
   if (!_pendingRollbackSnap) return;
@@ -2758,7 +2758,7 @@ document.getElementById("pluginSearchInput").addEventListener("input", (e) => {
 });
 document.getElementById("btnBindRepoCancel").onclick = closeBindRepoModal;
 document.getElementById("bindRepoModalMask").onclick = (e) => {
-  if (e.target === e.currentTarget) closeBindRepoModal();
+  // 禁止点击遮罩误关弹窗（防止框选文字拖出窗口时误关）
 };
 document.getElementById("btnBindRepoSave").onclick = async () => {
   if (!_bindingPlugin) return;
