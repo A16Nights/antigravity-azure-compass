@@ -107,6 +107,9 @@ export async function handleStopHook(payload = {}, options = {}) {
           pendingLineCount: 0,
           failCount: 0,
           lastError: "",
+          lastPercent: 0,
+          lastTokens: 0,
+          warnedLevel: "none",
           compactedAt: new Date(now).toISOString()
         },
         dataDir

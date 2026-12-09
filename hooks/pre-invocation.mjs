@@ -316,6 +316,20 @@ export async function handlePreInvocation(input = {}, options = {}) {
           },
           dataDir
         );
+      } else if (
+        sameConv &&
+        cur.pendingAt &&
+        Number(cur.lastPercent) >= Number(cfg.sentinel.warnPercent || 55)
+      ) {
+        // 结算期内若实测水位已明显回落，仍同步刷新最新水位，避免 stop.mjs 结算后被残留旧 lastPercent 误判再次触发 /compact
+        patchSentinelSignal(
+          {
+            conversationId,
+            lastPercent: status.percent,
+            lastTokens: status.estimatedTokens
+          },
+          dataDir
+        );
       }
     }
 
