@@ -9,6 +9,7 @@ import { PresetStore, BRAIN_DIR, resolveSafeTranscriptPath } from "../lib/store.
 import { evaluateMediaRead, isMediaExtension } from "../lib/media-guard.mjs";
 import { evaluateToolPolicy } from "../lib/tool-policy.mjs";
 import { getSessionPin } from "../lib/session-pinning.mjs";
+import { extractWorkspacePaths, resolveEffectiveSentinel } from "../lib/workspace-sentinel.mjs";
 
 function readStdin() {
   return new Promise((resolve) => {
@@ -117,7 +118,12 @@ export function handlePreToolUse(payload = {}, options = {}) {
   if (!isReadTool || !info.filePath || !isMediaExtension(info.filePath)) {
     return formatVerdict({ decision: "allow" }, info.isClaudeFormat);
   }
-  const sentinelEnabled = cfg.sentinel?.enabled !== false;
+  // P1-6：接入工作区策略，与 PreInvocation/Stop 保持一致
+  const effSentinel = resolveEffectiveSentinel(
+    cfg.sentinel || {},
+    extractWorkspacePaths(payload || {})
+  );
+  const sentinelEnabled = effSentinel.enabled !== false;
   if (!sentinelEnabled) {
     return formatVerdict({ decision: "allow" }, info.isClaudeFormat);
   }

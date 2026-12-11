@@ -41,8 +41,8 @@ Built-in <code>external-model-guard</code> injects per-turn anchors only when an
 </tr>
 <tr>
 <td width="50%" valign="top">
-<h4>📈 Context Telemetry & Media Anti-Hang Guard</h4>
-Tracks active <code>transcript.jsonl</code> token fill (55%/72% auto <code>/compact</code>) and post-<code>CHECKPOINT</code> binary media payload (12MB warn / 20MB hard deny) to prevent infinite <code>working</code> hangs.
+<h4>📈 Context Telemetry, Per-Workspace Rules &amp; Media Anti-Hang Guard</h4>
+Tracks live token fill and post-<code>CHECKPOINT</code> binary media payload, supporting global and <strong>per-workspace overrides</strong> for auto <code>/compact</code> thresholds and silent reminder suppression (ideal for background chat workspaces), plus 12MB/20MB media hard-deny protection.
 </td>
 <td width="50%" valign="top">
 <h4>🎛️ Azure Suite Sidebar Hub</h4>

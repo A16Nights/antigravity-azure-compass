@@ -3,7 +3,6 @@
 // 1) 每轮前置强化：同一用户轮次只注入一次预设锚点（回合级去重，修宿主不传 invocationNum 时反复注入的坑）
 // 2) 上下文监测预警：仅在首次达到 warn/critical 或等级升级时注入提示，避免每步刷屏
 // 3) 红线自动压缩：达到 critical 且开启 autoCompactEnabled 时写信号，交给 Stop hook 真正派发 /compact
-import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -59,6 +58,7 @@ import {
   formatWarmupBlock,
   getSessionPin
 } from "../lib/session-pinning.mjs";
+import { extractWorkspacePaths, resolveEffectiveSentinel } from "../lib/workspace-sentinel.mjs";
 
 const LEVEL_RANK = { none: 0, ok: 0, warn: 1, critical: 2 };
 
@@ -110,6 +110,8 @@ export async function handlePreInvocation(input = {}, options = {}) {
   const conversationId = String(input.conversationId || input.conversation_id || "").trim();
   const userTurnKey = normalizeTurnKey(input.initialNumSteps ?? input.initial_num_steps ?? null);
   const invocationNum = normalizeTurnKey(input.invocationNum ?? input.invocation_num ?? null);
+  const workspacePaths = extractWorkspacePaths(input);
+  const effSentinel = resolveEffectiveSentinel(cfg.sentinel || {}, workspacePaths);
 
   // ---------- -1) 回合前 5H / 周额度快照（同轮多步严格去重，<=650ms fail-open） ----------
   if (conversationId && options.skipQuotaTracking !== true) {
@@ -151,20 +153,25 @@ export async function handlePreInvocation(input = {}, options = {}) {
   let freshCompactMarker = "";
   let shouldRunCompactRehydration = false;
   let curSigForRehydration = null;
-  if (cfg.sentinel && cfg.sentinel.enabled) {
-    if (conversationId) {
-      switchSentinelConversation(conversationId, dataDir);
+  if (conversationId) {
+    switchSentinelConversation(conversationId, dataDir);
+    if (workspacePaths.length > 0) {
+      try {
+        patchSentinelSignal({ conversationId, workspacePaths }, dataDir);
+      } catch {}
     }
+  }
+  if (effSentinel.enabled) {
     status =
       typeof store.inspectLatestSessionLive === "function"
-        ? await store.inspectLatestSessionLive(conversationId, { timeoutMs: 900 })
-        : store.inspectLatestSession(conversationId);
+        ? await store.inspectLatestSessionLive(conversationId, { timeoutMs: 900, workspacePaths, dataDir })
+        : store.inspectLatestSession(conversationId, { workspacePaths, dataDir });
 
     if (
       status.found &&
       status.compacted &&
       status.checkpointMarker &&
-      cfg.sentinel.autoRehydrateAfterCompact !== false &&
+      effSentinel.autoRehydrateAfterCompact !== false &&
       conversationId
     ) {
       curSigForRehydration = loadSentinelSignal(dataDir);
@@ -218,7 +225,7 @@ export async function handlePreInvocation(input = {}, options = {}) {
   }
 
   // ---------- 2) 上下文监测 ----------
-  if (cfg.sentinel && cfg.sentinel.enabled) {
+  if (effSentinel.enabled) {
     // ---------- 2.1) /compact 后自动无损回注（仅压缩后第一轮触发一次，不重复污染前缀） ----------
     if (shouldRunCompactRehydration && curSigForRehydration) {
       const sameConv = !curSigForRehydration.conversationId || curSigForRehydration.conversationId === conversationId;
@@ -239,33 +246,46 @@ export async function handlePreInvocation(input = {}, options = {}) {
     }
 
     if (status.found && (status.level === "critical" || status.level === "warn")) {
-      const signal = loadSentinelSignal(dataDir);
-      const gate = shouldEmitSentinelWarning(signal, {
-        conversationId,
-        userTurnKey,
-        level: status.level
-      });
+      const remindersOn = effSentinel.remindersEnabled !== false;
+      if (remindersOn) {
+        const signal = loadSentinelSignal(dataDir);
+        const gate = shouldEmitSentinelWarning(signal, {
+          conversationId,
+          userTurnKey,
+          level: status.level
+        });
 
-      if (gate.emit) {
-        const k = Math.round(status.estimatedTokens / 1000);
-        const winK = Math.round((status.contextWindowTokens || 200000) / 1000);
-        const srcTag = status.tokenSource === "api" ? "实测" : "估算约";
-        const cacheTag =
-          typeof status.cacheHitRate === "number" ? `，缓存命中 ${status.cacheHitRate}%` : "";
-        if (status.level === "critical") {
-          parts.push(
-            `[上下文监测 · 红线预警] 当前会话${srcTag} ${k}k / ${winK}k tokens（${status.percent}%${cacheTag}），已逼近原生自动压缩红线。请在回复末尾主动提醒用户：现在适合立刻执行 /compact 安全压缩，或将关键进度存入蓝汐后新开会话，避免触发原生黑盒压缩导致失忆。`
-          );
-        } else {
-          parts.push(
-            `[上下文监测 · 预警] 当前会话${srcTag} ${k}k / ${winK}k tokens（${status.percent}%${cacheTag}）。若本轮刚好完成一个独立阶段，请在回复末尾顺带提醒用户可以执行 /compact 做一次主动压缩。`
+        if (gate.emit) {
+          const k = Math.round(status.estimatedTokens / 1000);
+          const winK = Math.round((status.contextWindowTokens || 200000) / 1000);
+          const srcTag = status.tokenSource === "api" ? "实测" : "估算约";
+          const cacheTag =
+            typeof status.cacheHitRate === "number" ? `，缓存命中 ${status.cacheHitRate}%` : "";
+          if (status.level === "critical") {
+            parts.push(
+              `[上下文监测 · 红线预警] 当前会话${srcTag} ${k}k / ${winK}k tokens（${status.percent}%${cacheTag}），已逼近原生自动压缩红线。请在回复末尾主动提醒用户：现在适合立刻执行 /compact 安全压缩，或将关键进度存入蓝汐后新开会话，避免触发原生黑盒压缩导致失忆。`
+            );
+          } else {
+            parts.push(
+              `[上下文监测 · 预警] 当前会话${srcTag} ${k}k / ${winK}k tokens（${status.percent}%${cacheTag}）。若本轮刚好完成一个独立阶段，请在回复末尾顺带提醒用户可以执行 /compact 做一次主动压缩。`
+            );
+          }
+          patchSentinelSignal(
+            {
+              conversationId,
+              warnedLevel: status.level,
+              warnedTurnKey: userTurnKey,
+              lastPercent: status.percent,
+              lastTokens: status.estimatedTokens
+            },
+            dataDir
           );
         }
+      } else {
+        // 静默模式（remindersEnabled=false）：完全不注入预警/红线提醒文案，但仍同步刷新水位
         patchSentinelSignal(
           {
             conversationId,
-            warnedLevel: status.level,
-            warnedTurnKey: userTurnKey,
             lastPercent: status.percent,
             lastTokens: status.estimatedTokens
           },
@@ -273,11 +293,11 @@ export async function handlePreInvocation(input = {}, options = {}) {
         );
       }
 
-      // ---------- 3) 红线自动压缩标记 ----------
+      // ---------- 3) 红线自动压缩标记（静默模式下照常生效） ----------
       if (status.level === "critical") {
         const cur = loadSentinelSignal(dataDir);
         if (
-          cfg.sentinel.autoCompactEnabled &&
+          effSentinel.autoCompactEnabled &&
           !cur.needCompact &&
           (!cur.conversationId || cur.conversationId === conversationId)
         ) {
@@ -296,12 +316,13 @@ export async function handlePreInvocation(input = {}, options = {}) {
       // 水位已回落到 warn 以下（如手动 /compact 生效）且非结算期：清理待压缩标记与历史失败熔断
       const cur = loadSentinelSignal(dataDir);
       const sameConv = !cur.conversationId || cur.conversationId === conversationId;
+      const warnThreshold = Number(effSentinel.warnPercent || 55);
       const needsReset =
         Boolean(cur.needCompact) ||
         Number(cur.failCount) > 0 ||
         Boolean(cur.lastError) ||
         Boolean(cur.warnedLevel && cur.warnedLevel !== "none") ||
-        Number(cur.lastPercent) >= Number(cfg.sentinel.warnPercent || 55);
+        Number(cur.lastPercent) >= warnThreshold;
       if (sameConv && !cur.pendingAt && needsReset) {
         patchSentinelSignal(
           {
@@ -316,11 +337,7 @@ export async function handlePreInvocation(input = {}, options = {}) {
           },
           dataDir
         );
-      } else if (
-        sameConv &&
-        cur.pendingAt &&
-        Number(cur.lastPercent) >= Number(cfg.sentinel.warnPercent || 55)
-      ) {
+      } else if (sameConv && cur.pendingAt && Number(cur.lastPercent) >= warnThreshold) {
         // 结算期内若实测水位已明显回落，仍同步刷新最新水位，避免 stop.mjs 结算后被残留旧 lastPercent 误判再次触发 /compact
         patchSentinelSignal(
           {
@@ -335,39 +352,41 @@ export async function handlePreInvocation(input = {}, options = {}) {
 
     // ---------- 2.5) 媒体载荷水位监测（防大媒体每轮全量重传装死） ----------
     const mediaStatus = status.found ? status.media : null;
-    if (cfg.sentinel.mediaGuard?.enabled !== false && mediaStatus && mediaStatus.found) {
+    if ((cfg.sentinel.mediaGuard ?? effSentinel.mediaGuard)?.enabled !== false && mediaStatus && mediaStatus.found) {
       const mLevel = mediaStatus.level || "ok";
       const curSig = loadSentinelSignal(dataDir);
       if (mLevel === "critical" || mLevel === "warn") {
-        const mediaGate = shouldEmitSentinelWarning(
-          {
-            conversationId: curSig.conversationId,
-            warnedLevel: curSig.mediaWarnedLevel || "none",
-            warnedTurnKey: curSig.mediaWarnedTurnKey ?? null
-          },
-          { conversationId, userTurnKey, level: mLevel }
-        );
-        if (mediaGate.emit) {
-          const mbText = formatMb(mediaStatus.totalBytes);
-          const breakdown = summarizeMediaCounts(mediaStatus.counts);
-          const detail = breakdown ? `（${breakdown}）` : "";
-          if (mLevel === "critical") {
-            parts.push(
-              `[上下文监测 · 媒体载荷红灯] 当前会话自上次 CHECKPOINT 以来已累计二进制媒体 ${mbText} MB（${mediaStatus.fileCount} 个文件${detail}），已达到防装死红线 ${mediaStatus.blockMb} MB！请在回复末尾立即提醒用户：切勿在当前老对话中途切换模型（会触发冷重传），请立刻执行 /compact 清理历史媒体或新开会话；后续读图/视频请改派独立子代理隔离。`
-            );
-          } else {
-            parts.push(
-              `[上下文监测 · 媒体载荷黄灯] 当前会话自上次 CHECKPOINT 以来已累计二进制媒体 ${mbText} MB（${mediaStatus.fileCount} 个文件${detail}），接近防装死红线 ${mediaStatus.blockMb} MB。后续看图/看视频请优先派独立子代理（invoke_subagent）只返回文字结论，并提醒用户避免带大量媒体中途切换模型。`
+        if (effSentinel.remindersEnabled !== false) {
+          const mediaGate = shouldEmitSentinelWarning(
+            {
+              conversationId: curSig.conversationId,
+              warnedLevel: curSig.mediaWarnedLevel || "none",
+              warnedTurnKey: curSig.mediaWarnedTurnKey ?? null
+            },
+            { conversationId, userTurnKey, level: mLevel }
+          );
+          if (mediaGate.emit) {
+            const mbText = formatMb(mediaStatus.totalBytes);
+            const breakdown = summarizeMediaCounts(mediaStatus.counts);
+            const detail = breakdown ? `（${breakdown}）` : "";
+            if (mLevel === "critical") {
+              parts.push(
+                `[上下文监测 · 媒体载荷红灯] 当前会话自上次 CHECKPOINT 以来已累计二进制媒体 ${mbText} MB（${mediaStatus.fileCount} 个文件${detail}），已达到防装死红线 ${mediaStatus.blockMb} MB！请在回复末尾立即提醒用户：切勿在当前老对话中途切换模型（会触发冷重传），请立刻执行 /compact 清理历史媒体或新开会话；后续读图/视频请改派独立子代理隔离。`
+              );
+            } else {
+              parts.push(
+                `[上下文监测 · 媒体载荷黄灯] 当前会话自上次 CHECKPOINT 以来已累计二进制媒体 ${mbText} MB（${mediaStatus.fileCount} 个文件${detail}），接近防装死红线 ${mediaStatus.blockMb} MB。后续看图/看视频请优先派独立子代理（invoke_subagent）只返回文字结论，并提醒用户避免带大量媒体中途切换模型。`
+              );
+            }
+            patchSentinelSignal(
+              {
+                conversationId,
+                mediaWarnedLevel: mLevel,
+                mediaWarnedTurnKey: userTurnKey
+              },
+              dataDir
             );
           }
-          patchSentinelSignal(
-            {
-              conversationId,
-              mediaWarnedLevel: mLevel,
-              mediaWarnedTurnKey: userTurnKey
-            },
-            dataDir
-          );
         }
       } else if (
         conversationId &&

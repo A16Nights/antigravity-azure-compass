@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>苍蓝罗盘 · Agent 预设</title>
 <link rel="stylesheet" href="/usage-view.css" />
+<link rel="stylesheet" href="/workspace-sentinel.css" />
 <style>
   :root {
     --bg: #131722;
@@ -1085,12 +1086,17 @@
     </div>
     <div class="meter-wrap">
       <span id="meterLabel">当前会话监测：--</span>
+      <span id="wsActiveRulePill" class="ws-active-pill" style="display:none;"></span>
       <div class="meter-bar"><div class="meter-fill" id="meterFill" style="width:0%"></div></div>
     </div>
     <div class="sentinel-controls" style="margin-top:10px;">
       <label class="toggle-label">
         <input type="checkbox" id="chkAutoCompact" />
         <span>自动 /compact 压缩（红线时由 Stop hook 派发）</span>
+      </label>
+      <label class="toggle-label" title="关闭后不再向对话注入阶段预警与红线压缩提醒文案，但不影响红线自动 /compact">
+        <input type="checkbox" id="chkRemindersEnabled" />
+        <span>允许注入压缩提醒（关闭后静默监测，不打扰对话）</span>
       </label>
       <label class="toggle-label">
         <input type="checkbox" id="chkAutoExtract" />
@@ -1105,6 +1111,7 @@
       <span id="sentinelSignalText" style="flex:1;">监测信号：暂无记录</span>
       <button id="btnResetBreaker" style="flex-shrink:0;">重置熔断</button>
     </div>
+    <div id="workspaceSentinelRoot"></div>
     </div>
 
     <div class="home-quota-strip" id="homeQuotaStrip" role="button" tabindex="0" title="点击查看每轮 Token 明细与 5H / 周额度消耗账单">
@@ -1504,6 +1511,26 @@ function renderInner() {
       selWin.dispatchEvent(new Event("change", { bubbles: true }));
     }
     document.getElementById("chkAutoCompact").checked = state.sentinel.autoCompactEnabled === true;
+    const chkRem = document.getElementById("chkRemindersEnabled");
+    if (chkRem) chkRem.checked = state.sentinel.remindersEnabled !== false;
+    const wsPill = document.getElementById("wsActiveRulePill");
+    if (wsPill) {
+      const eff = state.session?.effectiveSentinel;
+      if (eff && eff.hasWorkspaceOverride) {
+        const parts = [];
+        if (eff.matchedLabel) parts.push(eff.matchedLabel);
+        parts.push("红线 " + eff.criticalPercent + "%");
+        parts.push(eff.remindersEnabled === false ? "静默提醒" : "提醒开");
+        wsPill.textContent = "工作区规则：" + parts.join(" · ");
+        wsPill.title = eff.matchedWorkspace || "";
+        wsPill.style.display = "";
+      } else {
+        wsPill.style.display = "none";
+      }
+    }
+    try {
+      window.WorkspaceSentinelUI?.render({ state, api, showToast, getActiveConversationId, onStateUpdated: (res) => { if (res.sentinel) state.sentinel = res.sentinel; if (res.session) state.session = res.session; if (res.knownWorkspaces) state.knownWorkspaces = res.knownWorkspaces; render(); } });
+    } catch (e) { console.warn("WorkspaceSentinelUI render failed", e); }
     document.getElementById("chkAutoExtract").checked = state.sentinel.autoExtractToLanxi !== false;
     const chkReh = document.getElementById("chkAutoRehydrate");
     if (chkReh) chkReh.checked = state.sentinel.autoRehydrateAfterCompact !== false;
@@ -1655,6 +1682,7 @@ async function load() {
   _lastFollowedCid = cid;
   const qs = cid ? `?conversationId=${encodeURIComponent(cid)}` : "";
   state = await api("/api/state" + qs);
+  state.knownWorkspaces = state.knownWorkspaces || [];
   window.state = state;
   render();
 }
@@ -1815,6 +1843,7 @@ async function saveSentinel() {
     autoWindow: isAutoWin,
     contextWindowTokens: isAutoWin ? (state.sentinel?.contextWindowTokens || 200000) : Number(winRaw),
     autoCompactEnabled: document.getElementById("chkAutoCompact").checked,
+    remindersEnabled: document.getElementById("chkRemindersEnabled")?.checked !== false,
     autoExtractToLanxi: document.getElementById("chkAutoExtract").checked,
     autoRehydrateAfterCompact: document.getElementById("chkAutoRehydrate")?.checked !== false,
     mediaGuard: {
@@ -1833,6 +1862,9 @@ async function saveSentinel() {
 }
 document.getElementById("chkSentinel").onchange = saveSentinel;
 document.getElementById("chkAutoCompact").onchange = saveSentinel;
+if (document.getElementById("chkRemindersEnabled")) {
+  document.getElementById("chkRemindersEnabled").onchange = saveSentinel;
+}
 document.getElementById("chkAutoExtract").onchange = saveSentinel;
 if (document.getElementById("chkAutoRehydrate")) {
   document.getElementById("chkAutoRehydrate").onchange = saveSentinel;
@@ -2814,6 +2846,7 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("focus", () => pollConversationFollow(true));
 </script>
 <script src="/usage-view.js"></script>
+<script src="/workspace-sentinel.js"></script>
 
 <!-- AGY_UPDATE_CHECKER_WIDGET -->
 <style>
@@ -2966,5 +2999,13 @@ window.addEventListener("focus", () => pollConversationFollow(true));
 })();
 </script>
 
+
+<script>
+// P1-6：全局 sentinel 关闭时，不锁死工作区独立策略区域
+(function(){
+  function enableWs(){var r=document.getElementById("workspaceSentinelRoot");if(!r)return;r.querySelectorAll("input,select,button,textarea").forEach(function(el){if(el.disabled)el.disabled=false;});}
+  document.addEventListener("DOMContentLoaded",function(){var b=document.getElementById("sentinelBody");if(!b)return;enableWs();new MutationObserver(enableWs).observe(b,{subtree:true,attributes:true,attributeFilter:["disabled"]});});
+})();
+</script>
 </body>
 </html>

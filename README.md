@@ -41,8 +41,8 @@
 </tr>
 <tr>
 <td width="50%" valign="top">
-<h4>📈 上下文水位与媒体载荷防装死守卫</h4>
-实时读取活跃会话 <code>transcript.jsonl</code> 估算 Token 占比与 <code>CHECKPOINT</code> 后累计媒体体积，提供 55%/72% 自动 <code>/compact</code> 联动与 12MB/20MB 媒体硬拦截防装死。
+<h4>📈 上下文水位、按工作区独立策略与媒体载荷防装死</h4>
+实时读取活跃会话 <code>transcript.jsonl</code> 与官方 LS 真实 Token 占比，支持全局及<strong>按工作区独立配置</strong>自动 <code>/compact</code> 阈值、静默关闭提醒（如聊天/挂机工作区提前静默压缩不打扰），以及 12MB/20MB 媒体硬拦截防装死。
 </td>
 <td width="50%" valign="top">
 <h4>🎛️ 苍蓝套件左侧栏入口总控</h4>

@@ -17,6 +17,7 @@ import {
 import { runCompactPipeline } from "../lib/compactor.mjs";
 import { dispatchSlashCommand } from "../lib/ls-client.mjs";
 import { recordTurnEnd } from "../lib/quota-telemetry.mjs";
+import { extractWorkspacePaths, resolveEffectiveSentinel } from "../lib/workspace-sentinel.mjs";
 
 export const SETTLE_MS = 90000;
 
@@ -81,11 +82,21 @@ export async function handleStopHook(payload = {}, options = {}) {
 
   if (String(payload.terminationReason || "") === "USER_CANCELED") return { skipped: "user_canceled" };
 
-  const sentinelCfg = cfg.sentinel || {};
-  if (!sentinelCfg.enabled) return { skipped: "sentinel_disabled" };
-
+  const payloadWs = extractWorkspacePaths(payload);
   let signal = conversationId ? switchSentinelConversation(conversationId, dataDir) : { ...sig };
-  const activeConvId = conversationId || signal.conversationId || "";
+
+  // 合并工作区路径（优先 payload，回退信号槽位已记录值），并解析工作区级生效配置
+  const effectiveWsPaths = payloadWs.length ? payloadWs : (Array.isArray(signal.workspacePaths) ? signal.workspacePaths.filter(Boolean) : []);
+  const sentinelCfg = resolveEffectiveSentinel(cfg.sentinel || {}, effectiveWsPaths);
+  if (!sentinelCfg.enabled) return { skipped: "sentinel_disabled" };
+const activeConvId = conversationId || signal.conversationId || "";
+  
+  // 补写 payloadWs：payload 带工作区而当前槽位为空时顺手记录，保证后续轮次可命中工作区策略
+  if (payloadWs.length > 0 && !(Array.isArray(signal.workspacePaths) && signal.workspacePaths.length) && activeConvId) {
+    try {
+      signal = patchSentinelSignal({ conversationId: activeConvId, workspacePaths: payloadWs }, dataDir);
+    } catch {}
+  }
 
   const maxRetries = Math.max(1, Number(sentinelCfg.maxRetries) || 3);
   const cooldownMs = Math.max(10000, Number(sentinelCfg.cooldownMs) || 300000);
@@ -131,7 +142,7 @@ export async function handleStopHook(payload = {}, options = {}) {
     }
   }
 
-  const levelCritical = Number(signal.lastPercent) >= Number(sentinelCfg.criticalPercent || 72);
+  const levelCritical = Number(signal.lastPercent) >= Number(sentinelCfg.criticalPercent ?? 72);
   const needCompact = Boolean(signal.needCompact) || levelCritical;
 
   // ---------- 2) 增量沉淀入蓝汐 ----------

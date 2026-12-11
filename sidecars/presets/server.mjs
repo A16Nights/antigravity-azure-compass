@@ -22,11 +22,14 @@ import {
   getUsageReport,
   clearUsageLedger
 } from "../../lib/quota-telemetry.mjs";
+import { discoverKnownWorkspaces } from "../../lib/workspace-sentinel.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const INDEX_HTML = path.join(__dirname, "index.html");
 const USAGE_VIEW_CSS = path.join(__dirname, "usage-view.css");
 const USAGE_VIEW_JS = path.join(__dirname, "usage-view.js");
+const WORKSPACE_SENTINEL_CSS = path.join(__dirname, "workspace-sentinel.css");
+const WORKSPACE_SENTINEL_JS = path.join(__dirname, "workspace-sentinel.js");
 const PORT = parseInt(
   process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || process.env.PORT || "18793",
   10
@@ -185,6 +188,18 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === "GET" && pathname === "/workspace-sentinel.css") {
+      res.writeHead(200, { "Content-Type": "text/css; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(fs.existsSync(WORKSPACE_SENTINEL_CSS) ? fs.readFileSync(WORKSPACE_SENTINEL_CSS, "utf8") : "");
+      return;
+    }
+
+    if (req.method === "GET" && pathname === "/workspace-sentinel.js") {
+      res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(fs.existsSync(WORKSPACE_SENTINEL_JS) ? fs.readFileSync(WORKSPACE_SENTINEL_JS, "utf8") : "");
+      return;
+    }
+
     if (pathname.startsWith("/api/")) {
       if (!checkAuth(req, url)) {
         sendJson(res, 401, { error: "Unauthorized" });
@@ -249,9 +264,87 @@ const server = http.createServer(async (req, res) => {
         session,
         quotaSummary,
         sentinelSignal: store.loadSentinelSignal(),
+        knownWorkspaces: discoverKnownWorkspaces({
+          signal: store.loadSentinelSignal(),
+          overrides: cfg.sentinel?.workspaceOverrides
+        }),
         configPath: CONFIG_PATH,
         presets
       });
+      return;
+    }
+
+    // ---------- 按工作区独立设置自动压缩与提醒 ----------
+    if (req.method === "GET" && pathname === "/api/sentinel/workspaces/discover") {
+      sendJson(res, 200, {
+        ok: true,
+        knownWorkspaces: discoverKnownWorkspaces({
+          signal: store.loadSentinelSignal(),
+          overrides: store.getConfig().sentinel?.workspaceOverrides
+        })
+      });
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/sentinel/workspaces") {
+      const body = await readBody(req);
+      const rawCid = String(body.conversationId || url.searchParams.get("conversationId") || "").trim();
+      const reqCid = rawCid ? sanitizeConversationId(rawCid) : "";
+      if (rawCid && !reqCid) {
+        sendJson(res, 400, { ok: false, error: "Invalid conversationId" });
+        return;
+      }
+      const workspacePath = String(body.workspacePath || "").trim();
+      if (!workspacePath) {
+        sendJson(res, 400, { ok: false, error: "workspacePath is required" });
+        return;
+      }
+      try {
+        const sentinel = store.upsertWorkspaceSentinelOverride(workspacePath, body.rule || {});
+        const session = await store.inspectLatestSessionLive(reqCid, { timeoutMs: 1200 });
+        sendJson(res, 200, {
+          ok: true,
+          sentinel,
+          session,
+          knownWorkspaces: discoverKnownWorkspaces({
+            signal: store.loadSentinelSignal(),
+            overrides: sentinel?.workspaceOverrides
+          })
+        });
+      } catch (e) {
+        sendJson(res, 400, { ok: false, error: e.message || String(e) });
+      }
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/sentinel/workspaces/delete") {
+      const body = await readBody(req);
+      const rawCid = String(body.conversationId || url.searchParams.get("conversationId") || "").trim();
+      const reqCid = rawCid ? sanitizeConversationId(rawCid) : "";
+      if (rawCid && !reqCid) {
+        sendJson(res, 400, { ok: false, error: "Invalid conversationId" });
+        return;
+      }
+      const workspacePath = String(body.workspacePath || "").trim();
+      if (!workspacePath) {
+        sendJson(res, 400, { ok: false, error: "workspacePath is required" });
+        return;
+      }
+      try {
+        const sentinel = store.deleteWorkspaceSentinelOverride(workspacePath);
+        const session = await store.inspectLatestSessionLive(reqCid, { timeoutMs: 1200 });
+        sendJson(res, 200, {
+          ok: true,
+          sentinel,
+          session,
+          knownWorkspaces: discoverKnownWorkspaces({
+            signal: store.loadSentinelSignal(),
+            overrides: sentinel?.workspaceOverrides
+          })
+        });
+      } catch (e) {
+        sendJson(res, 400, { ok: false, error: e.message || String(e) });
+      }
       return;
     }
 

@@ -2,7 +2,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { PresetStore } from "../lib/store.mjs";
+import { PresetStore, patchSentinelSignal, switchSentinelConversation } from "../lib/store.mjs";
+import { extractWorkspacePaths } from "../lib/workspace-sentinel.mjs";
 import { registerAgentsSessionStart } from "../lib/agents-sync.mjs";
 import { pinSessionPreset, formatWarmupBlock, getSessionPin } from "../lib/session-pinning.mjs";
 
@@ -74,6 +75,17 @@ async function main() {
 
   if (conversationId) {
     registerAgentsSessionStart(conversationId);
+  }
+
+  // 顺手把工作区路径记录到 sentinel 信号槽位（fail-open，不影响原有逻辑）
+  if (conversationId) {
+    try {
+      const wsPaths = extractWorkspacePaths(input);
+      if (wsPaths.length) {
+        switchSentinelConversation(conversationId);
+        patchSentinelSignal({ conversationId, workspacePaths: wsPaths });
+      }
+    } catch {}
   }
 
   const store = new PresetStore();
