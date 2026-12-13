@@ -1,4 +1,5 @@
-import { checkGithubUpdate } from "../../lib/update-checker.mjs";
+import os from "node:os";
+import { checkGithubUpdate, applyPluginUpdate } from "../../lib/update-checker.mjs";
 import { isLeftSidebarEnabled, setLeftSidebarEnabled, listOwnedPluginsNavState, registerSidecarRuntime, refreshAntigravityMcpServers, injectSidebarToggleWidget } from "../../lib/sidebar-nav.mjs";
 import { handleAzureThemeHttp } from "../../lib/azure-theme.mjs";
 import { injectAzureUiKit } from "../../lib/azure-ui-kit.mjs";
@@ -210,8 +211,25 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && pathname === "/api/check-update") {
       const force = url.searchParams.get("force") === "1";
       const pluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-      const info = await checkGithubUpdate({ pluginRoot, repo: "A16Nights/antigravity-azure-compass", force });
+      const info = await checkGithubUpdate({ pluginRoot, repo: "A16Nights/antigravity-azure-compass", force, selfUpdateSupported: true });
       sendJson(res, 200, info);
+      return;
+    }
+    if (req.method === "POST" && pathname === "/api/apply-update") {
+      const body = await readBody(req).catch(() => ({}));
+      const pluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+      const dataDir = path.join(os.homedir(), ".gemini", "agent-presets");
+      const cfgFile = path.join(dataDir, "config.json");
+      const result = await applyPluginUpdate({
+        pluginRoot,
+        repo: "A16Nights/antigravity-azure-compass",
+        force: Boolean(body?.force),
+        allowDirtyGit: false,
+        backupFiles: fs.existsSync(cfgFile) ? [cfgFile] : [],
+        backupBaseDir: fs.existsSync(dataDir) ? path.join(dataDir, "backups") : "",
+      });
+      const conflict = ["DIRTY_WORKTREE", "UPDATE_IN_PROGRESS"].includes(result.code);
+      sendJson(res, result.ok ? 200 : conflict ? 409 : 500, result);
       return;
     }
 
