@@ -44,6 +44,7 @@ function hasConflictingSoulWorkspaceOverride(input, presetSoulCard) {
 }
 import {
   PresetStore,
+  loadConversationSignal,
   loadSentinelSignal,
   patchSentinelSignal,
   switchSentinelConversation
@@ -108,6 +109,7 @@ export async function handlePreInvocation(input = {}, options = {}) {
   const parts = [];
 
   const conversationId = String(input.conversationId || input.conversation_id || "").trim();
+  const readConvSignal = () => conversationId ? loadConversationSignal(conversationId, dataDir) : loadSentinelSignal(dataDir);
   const userTurnKey = normalizeTurnKey(input.initialNumSteps ?? input.initial_num_steps ?? null);
   const invocationNum = normalizeTurnKey(input.invocationNum ?? input.invocation_num ?? null);
   const workspacePaths = extractWorkspacePaths(input);
@@ -150,6 +152,7 @@ export async function handlePreInvocation(input = {}, options = {}) {
 
   // ---------- 0.5) 先切好上下文监测槽位并探查 /compact 状态（避免切换窗口抹除旧槽位，且把常规/压缩补锚合并为单次决策） ----------
   let status = { found: false };
+  let isSlashCompact = /^\/compact\b/i.test(String(input.prompt || input.userPrompt || "").trim());
   let freshCompactMarker = "";
   let shouldRunCompactRehydration = false;
   let curSigForRehydration = null;
@@ -167,18 +170,18 @@ export async function handlePreInvocation(input = {}, options = {}) {
         ? await store.inspectLatestSessionLive(conversationId, { timeoutMs: 900, workspacePaths, dataDir })
         : store.inspectLatestSession(conversationId, { workspacePaths, dataDir });
 
+    isSlashCompact ||= Boolean(status.pendingSlashCompact);
     if (
+      !isSlashCompact &&
       status.found &&
       status.compacted &&
       status.checkpointMarker &&
       effSentinel.autoRehydrateAfterCompact !== false &&
       conversationId
     ) {
-      curSigForRehydration = loadSentinelSignal(dataDir);
-      const sameConv = !curSigForRehydration.conversationId || curSigForRehydration.conversationId === conversationId;
-      const alreadyRehydrated =
-        sameConv && String(curSigForRehydration.rehydratedCheckpoint || "") === String(status.checkpointMarker);
-      const isFreshAfterCompact = Number(status.plannerTurnsAfterCheckpoint || 0) <= 1;
+      curSigForRehydration = readConvSignal();
+      const alreadyRehydrated = String(curSigForRehydration.rehydratedCheckpoint || "") === String(status.checkpointMarker);
+      const isFreshAfterCompact = Number(status.plannerTurnsAfterCheckpoint || 0) === 0;
       if (!alreadyRehydrated && isFreshAfterCompact) {
         shouldRunCompactRehydration = true;
         freshCompactMarker = String(status.checkpointMarker);
@@ -225,13 +228,12 @@ export async function handlePreInvocation(input = {}, options = {}) {
   }
 
   // ---------- 2) 上下文监测 ----------
-  if (effSentinel.enabled) {
+  if (effSentinel.enabled && !isSlashCompact) {
     // ---------- 2.1) /compact 后自动无损回注（仅压缩后第一轮触发一次，不重复污染前缀） ----------
     if (shouldRunCompactRehydration && curSigForRehydration) {
-      const sameConv = !curSigForRehydration.conversationId || curSigForRehydration.conversationId === conversationId;
       const rehydrationText = buildPostCompactRehydration(status.transcriptPath, {
-        lastBullets: sameConv ? curSigForRehydration.lastExtractedBullets || [] : [],
-        lastExtractedAt: sameConv ? curSigForRehydration.lastExtractedAt || "" : ""
+        lastBullets: curSigForRehydration.lastExtractedBullets || [],
+        lastExtractedAt: curSigForRehydration.lastExtractedAt || ""
       });
       if (rehydrationText) {
         parts.push(rehydrationText);
@@ -248,7 +250,7 @@ export async function handlePreInvocation(input = {}, options = {}) {
     if (status.found && (status.level === "critical" || status.level === "warn")) {
       const remindersOn = effSentinel.remindersEnabled !== false;
       if (remindersOn) {
-        const signal = loadSentinelSignal(dataDir);
+        const signal = readConvSignal();
         const gate = shouldEmitSentinelWarning(signal, {
           conversationId,
           userTurnKey,
@@ -295,7 +297,7 @@ export async function handlePreInvocation(input = {}, options = {}) {
 
       // ---------- 3) 红线自动压缩标记（静默模式下照常生效） ----------
       if (status.level === "critical") {
-        const cur = loadSentinelSignal(dataDir);
+        const cur = readConvSignal();
         if (
           effSentinel.autoCompactEnabled &&
           !cur.needCompact &&
@@ -314,7 +316,7 @@ export async function handlePreInvocation(input = {}, options = {}) {
       }
     } else if (status.found && conversationId) {
       // 水位已回落到 warn 以下（如手动 /compact 生效）且非结算期：清理待压缩标记与历史失败熔断
-      const cur = loadSentinelSignal(dataDir);
+      const cur = readConvSignal();
       const sameConv = !cur.conversationId || cur.conversationId === conversationId;
       const warnThreshold = Number(effSentinel.warnPercent || 55);
       const needsReset =
@@ -354,7 +356,7 @@ export async function handlePreInvocation(input = {}, options = {}) {
     const mediaStatus = status.found ? status.media : null;
     if ((cfg.sentinel.mediaGuard ?? effSentinel.mediaGuard)?.enabled !== false && mediaStatus && mediaStatus.found) {
       const mLevel = mediaStatus.level || "ok";
-      const curSig = loadSentinelSignal(dataDir);
+      const curSig = readConvSignal();
       if (mLevel === "critical" || mLevel === "warn") {
         if (effSentinel.remindersEnabled !== false) {
           const mediaGate = shouldEmitSentinelWarning(

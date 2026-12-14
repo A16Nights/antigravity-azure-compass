@@ -9,6 +9,7 @@ import { pathToFileURL } from "node:url";
 import {
   PresetStore,
   BRAIN_DIR,
+  loadConversationSignal,
   loadSentinelSignal,
   patchSentinelSignal,
   switchSentinelConversation,
@@ -56,9 +57,8 @@ export async function handleStopHook(payload = {}, options = {}) {
 
   const cfg = store.getConfig();
   const conversationId = String(payload.conversationId || payload.conversation_id || "").trim();
-  const sig = loadSentinelSignal(dataDir);
-  const transcriptPath =
-    options.transcriptPath || resolveTranscriptPath(conversationId || sig.conversationId, options);
+  const activeConvId = conversationId || loadSentinelSignal(dataDir).conversationId || "";
+  const transcriptPath = options.transcriptPath || resolveTranscriptPath(activeConvId, options);
 
   // ---------- 0) 结算本轮 5H / 周额度差分（独立于上下文监测开关，fail-open） ----------
   if (conversationId && options.skipQuotaTracking !== true) {
@@ -83,13 +83,12 @@ export async function handleStopHook(payload = {}, options = {}) {
   if (String(payload.terminationReason || "") === "USER_CANCELED") return { skipped: "user_canceled" };
 
   const payloadWs = extractWorkspacePaths(payload);
-  let signal = conversationId ? switchSentinelConversation(conversationId, dataDir) : { ...sig };
+  let signal = conversationId ? switchSentinelConversation(conversationId, dataDir) : loadConversationSignal(activeConvId, dataDir);
 
   // 合并工作区路径（优先 payload，回退信号槽位已记录值），并解析工作区级生效配置
   const effectiveWsPaths = payloadWs.length ? payloadWs : (Array.isArray(signal.workspacePaths) ? signal.workspacePaths.filter(Boolean) : []);
   const sentinelCfg = resolveEffectiveSentinel(cfg.sentinel || {}, effectiveWsPaths);
   if (!sentinelCfg.enabled) return { skipped: "sentinel_disabled" };
-const activeConvId = conversationId || signal.conversationId || "";
   
   // 补写 payloadWs：payload 带工作区而当前槽位为空时顺手记录，保证后续轮次可命中工作区策略
   if (payloadWs.length > 0 && !(Array.isArray(signal.workspacePaths) && signal.workspacePaths.length) && activeConvId) {
@@ -113,6 +112,7 @@ const activeConvId = conversationId || signal.conversationId || "";
     if (compacted) {
       signal = patchSentinelSignal(
         {
+          conversationId: activeConvId,
           needCompact: false,
           pendingAt: 0,
           pendingLineCount: 0,
@@ -130,6 +130,7 @@ const activeConvId = conversationId || signal.conversationId || "";
       const failCount = Math.max(0, Number(signal.failCount) || 0) + 1;
       signal = patchSentinelSignal(
         {
+          conversationId: activeConvId,
           pendingAt: 0,
           pendingLineCount: 0,
           failCount,
@@ -161,6 +162,7 @@ const activeConvId = conversationId || signal.conversationId || "";
       if (extracted && extracted.ok && extracted.lastExtractedAt) {
         signal = patchSentinelSignal(
           {
+            conversationId: activeConvId,
             lastExtractedLine: extracted.lastExtractedLine || 0,
             lastExtractedAt: extracted.lastExtractedAt,
             lastExtractedBullets: Array.isArray(extracted.bullets) ? extracted.bullets.slice(0, 5) : []
@@ -176,6 +178,8 @@ const activeConvId = conversationId || signal.conversationId || "";
     }
   }
 
+  // 沉淀期间同一会话可能已完成压缩或进入结算期。
+  if (activeConvId) signal = loadConversationSignal(activeConvId, dataDir);
   // ---------- 3) 自动派发 /compact ----------
   const failCount = Math.max(0, Number(signal.failCount) || 0);
   const breakerOpen = failCount >= maxRetries;
@@ -185,6 +189,7 @@ const activeConvId = conversationId || signal.conversationId || "";
   if (
     sentinelCfg.autoCompactEnabled &&
     needCompact &&
+    (signal.needCompact || Number(signal.lastPercent) >= Number(sentinelCfg.criticalPercent ?? 72)) &&
     !signal.pendingAt &&
     !breakerOpen &&
     cooldownPassed &&
@@ -215,7 +220,7 @@ const activeConvId = conversationId || signal.conversationId || "";
     }
     if (dispatchRes && dispatchRes.ok) {
       signal = patchSentinelSignal(
-        { dispatchPort: Number(dispatchRes.port) || 0, lastError: "" },
+        { conversationId: activeConvId, dispatchPort: Number(dispatchRes.port) || 0, lastError: "" },
         dataDir
       );
       result.action = "compacted_dispatch";
@@ -224,6 +229,7 @@ const activeConvId = conversationId || signal.conversationId || "";
       const nextFail = failCount + 1;
       signal = patchSentinelSignal(
         {
+          conversationId: activeConvId,
           pendingAt: 0,
           pendingLineCount: 0,
           failCount: nextFail,
