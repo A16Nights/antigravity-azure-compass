@@ -105,6 +105,60 @@ test("Stop writes extraction and dispatch results to A even when B becomes activ
   assert.equal(b.needCompact, false);
 });
 
+function postCompactStore(live, turns = 1) {
+  const store = Object.create(PresetStore.prototype);
+  store.getConfig = () => ({ sentinel });
+  store.inspectLatestSession = () => ({
+    found: true, conversationId: "A", compacted: true, checkpointMarker: "cp2",
+    plannerTurnsAfterCheckpoint: turns, tokenSource: "estimate", estimatedTokens: 5000,
+    contextWindowTokens: 200000, effectiveSentinel: sentinel
+  });
+  store.inspectLatestSessionLive = (cid, options) => PresetStore.prototype.inspectLatestSessionLive.call(store, cid, {
+    ...options, fetchMetadata: async () => ({ ok: true, ...live })
+  });
+  return store;
+}
+
+test("First estimate-only step after CHECKPOINT rejects stale LS inputTokens", async () => {
+  const status = await postCompactStore({ inputTokens: 158000 }).inspectLatestSessionLive("A");
+  assert.equal(status.tokenSource, "estimate");
+  assert.equal(status.estimatedTokens, 5000);
+  assert.equal(status.level, "ok");
+});
+
+test("Second estimate-only step after CHECKPOINT rejects stale LS estimatedTokensUsed", async () => {
+  const status = await postCompactStore({ estimatedTokensUsed: 158000 }, 2).inspectLatestSessionLive("A");
+  assert.equal(status.tokenSource, "estimate");
+  assert.equal(status.estimatedTokens, 5000);
+  assert.equal(status.level, "ok");
+});
+
+test("Manual /compact resets the signal immediately and avoids a warning next turn", async (t) => {
+  const opts = fixture(t);
+  patchSentinelSignal({
+    conversationId: "A", lastCheckpointMarker: "cp1", rehydratedCheckpoint: "cp1",
+    warnedLevel: "critical", warnedTurnKey: 7, needCompact: true, lastPercent: 79,
+    lastTokens: 158000, failCount: 3, lastError: "failed", lastAttemptAt: 123
+  }, opts.dataDir);
+  opts.store = postCompactStore({ inputTokens: 158000 }, 0);
+  await handlePreInvocation({ conversationId: "A", prompt: "/compact" }, opts);
+  const sig = loadConversationSignal("A", opts.dataDir);
+  assert.equal(sig.lastCheckpointMarker, "cp2");
+  assert.equal(sig.rehydratedCheckpoint, "cp1");
+  assert.equal(sig.needCompact, false);
+  assert.equal(sig.warnedLevel, "none");
+  assert.equal(sig.warnedTurnKey, null);
+  assert.equal(sig.failCount, 0);
+  assert.equal(sig.lastError, "");
+  assert.equal(sig.lastAttemptAt, 0);
+  assert.equal(sig.lastPercent, 2.5);
+  assert.equal(sig.lastTokens, 5000);
+  opts.store = postCompactStore({ inputTokens: 158000 });
+  const result = await handlePreInvocation({ conversationId: "A", initialNumSteps: 8 }, opts);
+  assert.doesNotMatch(JSON.stringify(result), /上下文监测.*预警/);
+  assert.equal(loadConversationSignal("A", opts.dataDir).needCompact, false);
+});
+
 test("Live metadata updates window but ignores stale usage after CHECKPOINT", async (t) => {
   const opts = fixture(t);
   const base = { found: true, conversationId: "A", compacted: true, plannerTurnsAfterCheckpoint: 0,

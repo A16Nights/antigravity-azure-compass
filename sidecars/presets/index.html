@@ -1569,6 +1569,35 @@ function renderInner() {
       }
     }
   }
+  renderSessionStatus();
+
+  const bGrid = document.getElementById("builtinGrid");
+  const cGrid = document.getElementById("customGrid");
+  bGrid.innerHTML = "";
+  cGrid.innerHTML = "";
+
+  for (const p of state.presets) {
+    const el = renderCard(p);
+    if (p.group === "builtin") bGrid.appendChild(el);
+    else cGrid.appendChild(el);
+  }
+
+  const addCard = document.createElement("div");
+  addCard.id = "btnNew";
+  addCard.className = "card card-add";
+  addCard.setAttribute("role", "button");
+  addCard.setAttribute("tabindex", "0");
+  addCard.innerHTML = `
+    <div class="card-add-icon">+</div>
+    <div class="card-add-title">新建预设</div>
+    <div class="card-add-desc">点击添加自定义模式</div>
+  `;
+  addCard.onclick = () => openModal(null);
+  addCard.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openModal(null); } };
+  cGrid.appendChild(addCard);
+}
+
+function renderSessionStatus() {
   renderSentinelSignal();
   if (state.session) {
     const s = state.session;
@@ -1635,31 +1664,6 @@ function renderInner() {
   try {
     window.AzureUsageView?.renderHomeQuotaBar(state.quotaSummary, state.session?.model || "");
   } catch {}
-
-  const bGrid = document.getElementById("builtinGrid");
-  const cGrid = document.getElementById("customGrid");
-  bGrid.innerHTML = "";
-  cGrid.innerHTML = "";
-
-  for (const p of state.presets) {
-    const el = renderCard(p);
-    if (p.group === "builtin") bGrid.appendChild(el);
-    else cGrid.appendChild(el);
-  }
-
-  const addCard = document.createElement("div");
-  addCard.id = "btnNew";
-  addCard.className = "card card-add";
-  addCard.setAttribute("role", "button");
-  addCard.setAttribute("tabindex", "0");
-  addCard.innerHTML = `
-    <div class="card-add-icon">+</div>
-    <div class="card-add-title">新建预设</div>
-    <div class="card-add-desc">点击添加自定义模式</div>
-  `;
-  addCard.onclick = () => openModal(null);
-  addCard.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openModal(null); } };
-  cGrid.appendChild(addCard);
 }
 
 function getActiveConversationId() {
@@ -1677,14 +1681,40 @@ function getActiveConversationId() {
 }
 
 let _lastFollowedCid = null;
-async function load() {
+let _lastCheckpointMarker = "";
+let _loadSeq = 0;
+let _loadingState = false;
+function isUserInteracting() {
+  if (document.hidden || document.querySelector(".modal-mask.open, #modalBackdrop.open, dialog[open]")) return true;
+  if ([...document.querySelectorAll('[aria-modal="true"]')].some(el => el.getClientRects().length)) return true;
+  const el = document.activeElement;
+  return Boolean(el?.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el?.tagName));
+}
+
+async function load({ force = false, silent = false } = {}) {
   const cid = getActiveConversationId();
-  _lastFollowedCid = cid;
-  const qs = cid ? `?conversationId=${encodeURIComponent(cid)}` : "";
-  state = await api("/api/state" + qs);
-  state.knownWorkspaces = state.knownWorkspaces || [];
-  window.state = state;
-  render();
+  const seq = ++_loadSeq;
+  _loadingState = true;
+  try {
+    const qs = new URLSearchParams();
+    if (cid) qs.set("conversationId", cid);
+    if (force) qs.set("force", "1");
+    const next = await api("/api/state" + (qs.toString() ? "?" + qs : ""));
+    if (seq !== _loadSeq || cid !== getActiveConversationId() || (silent && isUserInteracting())) return false;
+    const marker = String(next.session?.checkpointMarker || "");
+    const newCheckpoint = cid === _lastFollowedCid && marker && marker !== _lastCheckpointMarker;
+    _lastFollowedCid = cid;
+    _lastCheckpointMarker = marker;
+    state = next;
+    state.knownWorkspaces = state.knownWorkspaces || [];
+    window.state = state;
+    if (silent) renderSessionStatus();
+    else render();
+    if (newCheckpoint && !force) return await load({ force: true, silent: true });
+    return true;
+  } finally {
+    if (seq === _loadSeq) _loadingState = false;
+  }
 }
 
 let _activatingPreset = false;
@@ -2001,7 +2031,7 @@ document.getElementById("btnRefresh").onclick = async () => {
   const btn = document.getElementById("btnRefresh");
   btn.classList.add("spinning");
   try {
-    const tasks = [load(), loadAgents({ keepDraft: true }), loadPluginUpdates()];
+    const tasks = [load({ force: true }), loadAgents({ keepDraft: true }), loadPluginUpdates()];
     if (window.AzureUsageView) tasks.push(window.AzureUsageView.loadUsage({ force: true }));
     await Promise.all(tasks);
     showToast(agentsDirty ? "已刷新状态（已保留编辑器未保存草稿）" : "已刷新最新状态");
@@ -2830,16 +2860,18 @@ let _followBusy = false;
 async function pollConversationFollow(force = false) {
   if (_followBusy || document.hidden) return;
   const cid = getActiveConversationId();
-  if (!force && cid === _lastFollowedCid) return;
+  const silent = cid === _lastFollowedCid;
+  if (silent && (!force || _loadingState || isUserInteracting())) return;
   _followBusy = true;
   try {
-    await load();
-    window.AzureUsageView?.onConversationFollow();
+    const updated = silent ? await load({ force: true, silent: true }) : await load({ force: true });
+    if (updated && activeViewTab === "usage" && !isUserInteracting()) window.AzureUsageView?.onConversationFollow();
   } catch {} finally {
     _followBusy = false;
   }
 }
 setInterval(() => pollConversationFollow(false), 2500);
+setInterval(() => pollConversationFollow(true), 5000);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) pollConversationFollow(true);
 });

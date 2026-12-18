@@ -265,8 +265,9 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { ok: false, error: "Invalid conversationId" });
         return;
       }
+      const force = url.searchParams.get("force") === "1";
       const [session, quotaSummary] = await Promise.all([
-        store.inspectLatestSessionLive(reqCid, { timeoutMs: 1200 }),
+        store.inspectLatestSessionLive(reqCid, { timeoutMs: 1200, force }),
         fetchLiveQuotaSummary({ timeoutMs: 1000, force: false }).catch(() => ({ ok: false, groups: [] }))
       ]);
       sendJson(res, 200, {

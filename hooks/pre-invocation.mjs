@@ -171,6 +171,23 @@ export async function handlePreInvocation(input = {}, options = {}) {
         : store.inspectLatestSession(conversationId, { workspacePaths, dataDir });
 
     isSlashCompact ||= Boolean(status.pendingSlashCompact);
+    if (status.found && status.compacted && status.checkpointMarker && conversationId) {
+      const curSig = readConvSignal();
+      if (String(curSig.lastCheckpointMarker || "") !== String(status.checkpointMarker)) {
+        patchSentinelSignal({
+          conversationId,
+          lastCheckpointMarker: status.checkpointMarker,
+          needCompact: false,
+          warnedLevel: "none",
+          warnedTurnKey: null,
+          failCount: 0,
+          lastError: "",
+          lastPercent: status.percent,
+          lastTokens: status.estimatedTokens,
+          ...(!curSig.pendingAt ? { lastAttemptAt: 0 } : {})
+        }, dataDir);
+      }
+    }
     if (
       !isSlashCompact &&
       status.found &&
