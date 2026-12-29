@@ -7,6 +7,7 @@ import { handleStopHook } from "../hooks/stop.mjs";
 import { handlePreInvocation } from "../hooks/pre-invocation.mjs";
 import { PresetStore, patchSentinelSignal, loadSentinelSignal, loadConversationSignal, switchSentinelConversation } from "../lib/store.mjs";
 import { analyzeTranscriptTelemetry } from "../lib/transcript-telemetry.mjs";
+import { buildLocalSummary, resolveLanxiOwnerLabel } from "../lib/compactor.mjs";
 
 function fixture(t) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "compass-loop-"));
@@ -306,4 +307,28 @@ test("PreInvocation hook: refreshes stale high lastPercent during settling windo
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("Compactor follows lanxi-memory ownerLabel via storage registry and defaults to 用户", (t) => {
+  const root = fixture(t).dataDir;
+  const lanxiDir = path.join(root, "lanxi-data");
+  const regPath = path.join(root, "azure-storage.json");
+  fs.mkdirSync(lanxiDir, { recursive: true });
+  fs.writeFileSync(regPath, JSON.stringify({ version: 1, paths: { "lanxi-memory": lanxiDir } }), "utf8");
+  fs.writeFileSync(path.join(lanxiDir, "config.json"), JSON.stringify({ ownerLabel: "  妈妈**:\n" }), "utf8");
+
+  const label = resolveLanxiOwnerLabel({ storageRegistryPath: regPath });
+  assert.equal(label, "妈妈");
+
+  const inc = {
+    segments: [
+      { type: "USER_INPUT", text: "上下文快满了我们先停一下做好压缩准备" },
+      { type: "PLANNER_RESPONSE", text: "已经停在干净断点啦" }
+    ]
+  };
+  assert.equal(buildLocalSummary(inc, { ownerLabel: label })[0], "妈妈诉求：上下文快满了我们先停一下做好压缩准备");
+  assert.equal(buildLocalSummary(inc)[0], "用户诉求：上下文快满了我们先停一下做好压缩准备");
+
+  fs.writeFileSync(path.join(lanxiDir, "config.json"), JSON.stringify({ ownerLabel: "" }), "utf8");
+  assert.equal(resolveLanxiOwnerLabel({ storageRegistryPath: regPath }), "用户");
 });
