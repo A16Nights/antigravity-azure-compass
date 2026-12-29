@@ -15,6 +15,7 @@
   const EXTRA_SELECTS = [
     { key: "autoExtractToLanxi", label: "压缩前入蓝汐", onText: "开", offText: "关" },
     { key: "autoRehydrateAfterCompact", label: "压缩后回注", onText: "开", offText: "关" },
+    { key: "autoResumeAfterCompact", label: "未完自动续跑", onText: "开", offText: "关" },
     { key: "sentinelEnabled", label: "监测总开关", onText: "开", offText: "关" }
   ];
 
@@ -169,14 +170,14 @@
         ctx.showToast?.("请先选择或输入工作区路径（如 QQ 聊天工作区）");
         return;
       }
-      const rule = { enabled: true, autoCompactEnabled: true, remindersEnabled: false, warnPercent: 25, criticalPercent: 40 };
+      const rule = { enabled: true, autoCompactEnabled: true, remindersEnabled: false, autoResumeAfterCompact: false, warnPercent: 25, criticalPercent: 40 };
       // P1-6：全局监测关闭时，快捷按钮自动附带独立开启监测
       if (ctx.state?.sentinel?.enabled === false) rule.sentinelEnabled = true;
       postAndRefresh(ctx, "/api/sentinel/workspaces", {
         workspacePath: wsPath,
         rule,
         conversationId: ctx.getActiveConversationId?.() || ""
-      }, "已添加「静默早压」规则：红线 40% · 预警 25% · 静默提醒").catch((e) => saveFailed(ctx, e));
+      }, "已添加「静默早压」规则：红线 40% · 预警 25% · 静默提醒 · 关续跑").catch((e) => saveFailed(ctx, e));
       return;
     }
 
@@ -365,7 +366,7 @@
         </div>
         <div class="ws-chip-row">
           <span class="ws-chip-label">快捷：</span>
-          <button type="button" class="ws-chip" data-ws-add-quiet="1" title="为当前选择/输入的工作区一键添加：红线 40%、预警 25%、自动压缩开、提醒关（适合 QQ 聊天等轻量场景）">静默早压添加（红线 40% · 静默提醒）</button>
+          <button type="button" class="ws-chip" data-ws-add-quiet="1" title="为当前选择/输入的工作区一键添加：红线 40%、预警 25%、自动压缩开、提醒关、续跑关（适合 QQ 聊天等轻量场景）">静默早压添加（红线 40% · 静默提醒）</button>
         </div>
         ${cardsHTML}
       </div>

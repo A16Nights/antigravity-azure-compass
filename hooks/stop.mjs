@@ -5,7 +5,9 @@
 //  2) 增量沉淀：需要压缩时把新增对话提炼写入蓝汐（runCompactPipeline）
 //  3) 自动派发 /compact：严格满足 needCompact && 无 pending && 未熔断 && 冷却已过 时才派发，防止重复触发
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { spawn } from "node:child_process";
+import { evaluateAutoResume, extractPreCompactContext } from "../lib/auto-resume.mjs";
 import {
   PresetStore,
   BRAIN_DIR,
@@ -16,11 +18,29 @@ import {
   resolveSafeTranscriptPath
 } from "../lib/store.mjs";
 import { runCompactPipeline } from "../lib/compactor.mjs";
-import { dispatchSlashCommand } from "../lib/ls-client.mjs";
+import { dispatchSlashCommand, dispatchUserMessage } from "../lib/ls-client.mjs";
 import { recordTurnEnd } from "../lib/quota-telemetry.mjs";
 import { extractWorkspacePaths, resolveEffectiveSentinel } from "../lib/workspace-sentinel.mjs";
 
 export const SETTLE_MS = 90000;
+
+export async function spawnResumeWatcher(watchParams) {
+  try {
+    const watcherScriptPath = fileURLToPath(new URL("../lib/compact-resume-watcher.mjs", import.meta.url));
+    const child = spawn(process.execPath, [watcherScriptPath], {
+      detached: true, stdio: "ignore", windowsHide: true,
+      env: { ...process.env, AZURE_COMPASS_WATCH_PAYLOAD: JSON.stringify(watchParams) }
+    });
+    await new Promise((resolve, reject) => {
+      child.once("error", reject);
+      child.once("spawn", resolve);
+    });
+    child.unref();
+    return { ok: true, pid: child.pid };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err) };
+  }
+}
 
 function resolveTranscriptPath(conversationId, options = {}) {
   return resolveSafeTranscriptPath(conversationId, options.brainDir || BRAIN_DIR);
@@ -105,10 +125,10 @@ export async function handleStopHook(payload = {}, options = {}) {
   // ---------- 1) 结算上一轮 pending ----------
   if (signal.pendingAt) {
     const elapsed = now - Number(signal.pendingAt);
-    if (elapsed < settleMs) {
+    const compacted = store.hasCheckpointAfterLine(transcriptPath, signal.pendingLineCount || 0);
+    if (!compacted && elapsed < settleMs) {
       return { skipped: "settling", pendingAt: signal.pendingAt, elapsed };
     }
-    const compacted = store.hasCheckpointAfterLine(transcriptPath, signal.pendingLineCount || 0);
     if (compacted) {
       signal = patchSentinelSignal(
         {
@@ -121,6 +141,7 @@ export async function handleStopHook(payload = {}, options = {}) {
           lastPercent: 0,
           lastTokens: 0,
           warnedLevel: "none",
+          lastCheckpointMarker: extractPreCompactContext(transcriptPath).checkpointMarker || signal.lastCheckpointMarker,
           compactedAt: new Date(now).toISOString()
         },
         dataDir
@@ -220,11 +241,26 @@ export async function handleStopHook(payload = {}, options = {}) {
     }
     if (dispatchRes && dispatchRes.ok) {
       signal = patchSentinelSignal(
-        { conversationId: activeConvId, dispatchPort: Number(dispatchRes.port) || 0, lastError: "" },
+        { conversationId: activeConvId, dispatchPort: Number(dispatchRes.port) || Number(signal.dispatchPort) || 0, lastError: "" },
         dataDir
       );
       result.action = "compacted_dispatch";
       result.port = dispatchRes.port;
+      if (sentinelCfg.autoResumeAfterCompact !== false) {
+        if (Number(signal.autoResumeStreak || 0) >= sentinelCfg.autoResumeMaxStreak) {
+          patchSentinelSignal({ conversationId: activeConvId, lastResumeAction: "skipped", lastResumeReason: "max_streak_reached" }, dataDir);
+        } else {
+          const spawner = options.spawnWatcher || spawnResumeWatcher;
+          try {
+            result.resumeWatcher = await spawner({
+              conversationId: activeConvId, transcriptPath, pendingLineCount: lineCount,
+              dataDir, daemonDir: options.daemonDir, preferredPort: signal.dispatchPort
+            });
+          } catch (err) {
+            result.resumeWatcher = { ok: false, error: String(err?.message || err) };
+          }
+        }
+      }
     } else {
       const nextFail = failCount + 1;
       signal = patchSentinelSignal(
@@ -246,6 +282,64 @@ export async function handleStopHook(payload = {}, options = {}) {
     result.failCount = failCount;
   }
 
+  // 4) 本轮未派发且没有待结算命令时，才接管新鲜的原生压缩。
+  if (result.action === "none" && activeConvId && !signal.pendingAt &&
+      sentinelCfg.autoResumeAfterCompact !== false && remainingBudgetMs() > 3000) {
+    const prompt = sentinelCfg.autoResumePrompt || "继续";
+    const readContext = () => extractPreCompactContext(transcriptPath, { autoResumePrompt: prompt });
+    const ctx = readContext();
+    const marker = ctx.checkpointMarker;
+    if (!ctx.checkpointFound || ctx.hasActivityAfterCheckpoint || ctx.precededBySlashCompact ||
+        !marker || marker === signal.resumedCheckpointMarker || ctx.checkpointAgeMs === null ||
+        ctx.checkpointAgeMs < -5000 || ctx.checkpointAgeMs > 90000 || remainingBudgetMs() <= 3000) return result;
+
+    const maxStreak = sentinelCfg.autoResumeMaxStreak;
+    const evaluate = options.evaluateAutoResume || evaluateAutoResume;
+    const decision = await evaluate(ctx, {
+      maxStreak, autoResumeStreak: signal.autoResumeStreak, resumedCheckpointMarker: signal.resumedCheckpointMarker,
+      llmTimeoutMs: Math.min(12000, remainingBudgetMs() - 3000)
+    });
+    // 裁判期间用户可能已发言，或另一个进程已接管该检查点。
+    const latest = readContext();
+    signal = loadConversationSignal(activeConvId, dataDir);
+    if (latest.checkpointMarker !== marker || latest.hasActivityAfterCheckpoint || latest.precededBySlashCompact ||
+        signal.pendingAt || signal.resumedCheckpointMarker === marker) return result;
+    const streak = Number(signal.autoResumeStreak || 0);
+    const record = {
+      conversationId: activeConvId, resumedCheckpointMarker: marker,
+      lastResumeAt: new Date(now).toISOString(), lastResumeReason: decision.reason
+    };
+    if (!decision.shouldResume || streak >= maxStreak) {
+      if (streak >= maxStreak) record.lastResumeReason = "max_streak_reached";
+      patchSentinelSignal({ ...record, lastResumeAction: "skipped" }, dataDir);
+      return result;
+    }
+    patchSentinelSignal({
+      ...record, autoResumeStreak: streak + 1, pendingResumeHint: decision.nextHint || "",
+      lastAutoResumePrompt: prompt, lastResumeAction: "resumed", lastResumeError: ""
+    }, dataDir);
+    if (loadConversationSignal(activeConvId, dataDir).resumedCheckpointMarker !== marker) return result;
+    const send = options.dispatchMessage || dispatchUserMessage;
+    let sent;
+    try {
+      sent = await send({
+        cascadeId: activeConvId, text: prompt, daemonDir: options.daemonDir,
+        preferredPort: Number(signal.dispatchPort) || 0, timeoutMs: Math.max(1, Math.min(8000, remainingBudgetMs()))
+      });
+    } catch (err) {
+      sent = { ok: false, error: String(err?.message || err) };
+    }
+    result.action = sent?.ok ? "resumed" : "resume_failed";
+    if (!sent?.ok) {
+      const current = loadConversationSignal(activeConvId, dataDir);
+      if (current.resumedCheckpointMarker === marker && current.autoResumeStreak === streak + 1) {
+        patchSentinelSignal({
+          conversationId: activeConvId, autoResumeStreak: streak, pendingResumeHint: "",
+          lastResumeAction: "failed", lastResumeError: String(sent?.error || "dispatch_failed").slice(0, 200)
+        }, dataDir);
+      }
+    }
+  }
   return result;
 }
 

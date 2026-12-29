@@ -1106,6 +1106,16 @@
         <input type="checkbox" id="chkAutoRehydrate" />
         <span>压缩后自动回注（/compact 首轮无损带回要点与改动文件）</span>
       </label>
+      <div style="grid-column:1/-1;">
+        <label class="toggle-label" title="自动压缩完成后检查任务进度：若任务未完成且未在等待用户确认，自动补发续跑消息；若刚好已完工则静默跳过">
+          <input type="checkbox" id="chkAutoResume" />
+          <span>压缩后未完自动续跑（仅任务未完成时自动发「继续」，已完工不发）</span>
+        </label>
+        <div id="autoResumeSubRow" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:4px;font-size:12px;color:var(--muted);">
+          <label style="display:inline-flex;align-items:center;gap:6px;"><span>续跑文案</span><input type="text" id="inpAutoResumePrompt" placeholder="继续" maxlength="100" style="width:120px;padding:3px 7px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:12px;" /></label>
+          <label style="display:inline-flex;align-items:center;gap:6px;"><span>连续上限</span><input type="number" id="inpAutoResumeMaxStreak" min="1" max="10" step="1" value="3" style="width:54px;padding:3px 6px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:12px;" /><span>次</span></label>
+        </div>
+      </div>
     </div>
     <div class="meter-wrap" style="margin-top:8px;align-items:center;">
       <span id="sentinelSignalText" style="flex:1;">监测信号：暂无记录</span>
@@ -1474,6 +1484,32 @@ function renderSentinelSignal() {
     parts.push(`熔断状态：正常（0/${maxRetries}）`);
   }
   if (sig.lastError) parts.push(`最近错误：${sig.lastError}`);
+  if (sig.lastResumeAction) {
+    const reasons = {
+      __proto__: null,
+      all_steps_completed: "步骤已全部完成",
+      checkpoint_marked_done: "摘要判定已完工",
+      task_completed: "任务已完工",
+      completed_chat_reply: "常规回复已结束",
+      waiting_user_question: "等待用户确认",
+      waiting_for_user_confirmation: "等待用户确认",
+      waiting_for_user: "等待用户确认",
+      already_active_after_checkpoint: "已有新对话",
+      max_streak_reached: "已达连续续跑上限",
+      uncertain_assume_done: "状态不明确已保守跳过",
+      auto_resume_disabled: "工作区已关闭续跑",
+      task_incomplete: "检测到未完任务"
+    };
+    const raw = String(sig.lastResumeReason || "原因未知");
+    const reasonText = reasons[raw] || (raw.length > 60 ? raw.slice(0, 60) + "…" : raw);
+    if (sig.lastResumeAction === "resumed") {
+      parts.push(`自动续跑：已续发（${sig.autoResumeStreak || 1}/${state.sentinel?.autoResumeMaxStreak || 3}，${reasonText}）`);
+    } else if (sig.lastResumeAction === "skipped") {
+      parts.push(`自动续跑：未续发（${reasonText}）`);
+    } else if (sig.lastResumeAction === "failed") {
+      parts.push(`自动续跑失败：${sig.lastResumeError || reasonText}`);
+    }
+  }
   el.textContent = "监测信号 · " + parts.join("　|　");
   el.style.color = breakerOpen ? "var(--danger)" : failCount > 0 ? "var(--warn)" : "var(--muted)";
 }
@@ -1511,6 +1547,17 @@ function renderInner() {
       selWin.dispatchEvent(new Event("change", { bubbles: true }));
     }
     document.getElementById("chkAutoCompact").checked = state.sentinel.autoCompactEnabled === true;
+    const chkAutoResume = document.getElementById("chkAutoResume");
+    const inpAutoResumePrompt = document.getElementById("inpAutoResumePrompt");
+    const inpAutoResumeMaxStreak = document.getElementById("inpAutoResumeMaxStreak");
+    chkAutoResume.checked = state.sentinel.autoResumeAfterCompact !== false;
+    document.getElementById("autoResumeSubRow").style.opacity = chkAutoResume.checked ? "1" : "0.55";
+    if (document.activeElement !== inpAutoResumePrompt) {
+      inpAutoResumePrompt.value = state.sentinel.autoResumePrompt || "继续";
+    }
+    if (document.activeElement !== inpAutoResumeMaxStreak) {
+      inpAutoResumeMaxStreak.value = String(state.sentinel.autoResumeMaxStreak || 3);
+    }
     const chkRem = document.getElementById("chkRemindersEnabled");
     if (chkRem) chkRem.checked = state.sentinel.remindersEnabled !== false;
     const wsPill = document.getElementById("wsActiveRulePill");
@@ -1854,7 +1901,7 @@ if (_selIntEl) {
   };
 }
 
-async function saveSentinel() {
+async function saveSentinel({ silent = false } = {}) {
   if (_rendering) return;
   let mediaWarnMb = Number(document.getElementById("rngMediaWarn").value);
   let mediaBlockMb = Number(document.getElementById("rngMediaBlock").value);
@@ -1873,6 +1920,9 @@ async function saveSentinel() {
     autoWindow: isAutoWin,
     contextWindowTokens: isAutoWin ? (state.sentinel?.contextWindowTokens || 200000) : Number(winRaw),
     autoCompactEnabled: document.getElementById("chkAutoCompact").checked,
+    autoResumeAfterCompact: document.getElementById("chkAutoResume")?.checked !== false,
+    autoResumePrompt: (document.getElementById("inpAutoResumePrompt")?.value || "").trim() || "继续",
+    autoResumeMaxStreak: Math.max(1, Math.min(10, Math.round(Number(document.getElementById("inpAutoResumeMaxStreak")?.value) || 3))),
     remindersEnabled: document.getElementById("chkRemindersEnabled")?.checked !== false,
     autoExtractToLanxi: document.getElementById("chkAutoExtract").checked,
     autoRehydrateAfterCompact: document.getElementById("chkAutoRehydrate")?.checked !== false,
@@ -1888,7 +1938,30 @@ async function saveSentinel() {
   state.sentinel = res.sentinel;
   state.session = res.session;
   render();
-  showToast("上下文监测与媒体守卫设置已保存");
+  if (!silent) showToast("上下文监测与媒体守卫设置已保存");
+}
+document.getElementById("chkAutoResume").onchange = saveSentinel;
+for (const id of ["inpAutoResumePrompt", "inpAutoResumeMaxStreak"]) {
+  const input = document.getElementById(id);
+  let timer;
+  let submittedValue;
+  const flush = () => {
+    clearTimeout(timer);
+    submittedValue = input.value;
+    saveSentinel({ silent: true }).catch((e) => {
+      submittedValue = undefined;
+      showToast(e.message || String(e));
+    });
+  };
+  input.oninput = (e) => {
+    clearTimeout(timer);
+    submittedValue = undefined;
+    if (!e.isComposing) timer = setTimeout(flush, 600);
+  };
+  input.onchange = () => {
+    if (submittedValue !== input.value) flush();
+    submittedValue = undefined;
+  };
 }
 document.getElementById("chkSentinel").onchange = saveSentinel;
 document.getElementById("chkAutoCompact").onchange = saveSentinel;

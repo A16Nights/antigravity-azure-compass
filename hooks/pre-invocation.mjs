@@ -152,7 +152,8 @@ export async function handlePreInvocation(input = {}, options = {}) {
 
   // ---------- 0.5) 先切好上下文监测槽位并探查 /compact 状态（避免切换窗口抹除旧槽位，且把常规/压缩补锚合并为单次决策） ----------
   let status = { found: false };
-  let isSlashCompact = /^\/compact\b/i.test(String(input.prompt || input.userPrompt || "").trim());
+  const rawPrompt = String(input.prompt || input.userPrompt || "").trim();
+  let isSlashCompact = /^\/compact\b/i.test(rawPrompt);
   let freshCompactMarker = "";
   let shouldRunCompactRehydration = false;
   let curSigForRehydration = null;
@@ -171,6 +172,18 @@ export async function handlePreInvocation(input = {}, options = {}) {
         : store.inspectLatestSession(conversationId, { workspacePaths, dataDir });
 
     isSlashCompact ||= Boolean(status.pendingSlashCompact);
+  }
+  if (!isSlashCompact && rawPrompt && conversationId) {
+    const curSig = readConvSignal();
+    if (Number(curSig.autoResumeStreak) > 0) {
+      const age = Date.now() - Date.parse(curSig.lastResumeAt);
+      const autoPrompt = rawPrompt === String(curSig.lastAutoResumePrompt || "").trim() && age >= 0 && age <= 45000;
+      if (!autoPrompt) {
+        patchSentinelSignal({ conversationId, autoResumeStreak: 0, pendingResumeHint: "" }, dataDir);
+      }
+    }
+  }
+  if (effSentinel.enabled) {
     if (status.found && status.compacted && status.checkpointMarker && conversationId) {
       const curSig = readConvSignal();
       if (String(curSig.lastCheckpointMarker || "") !== String(status.checkpointMarker)) {
@@ -249,6 +262,7 @@ export async function handlePreInvocation(input = {}, options = {}) {
     // ---------- 2.1) /compact 后自动无损回注（仅压缩后第一轮触发一次，不重复污染前缀） ----------
     if (shouldRunCompactRehydration && curSigForRehydration) {
       const rehydrationText = buildPostCompactRehydration(status.transcriptPath, {
+        resumeHint: curSigForRehydration.pendingResumeHint || "",
         lastBullets: curSigForRehydration.lastExtractedBullets || [],
         lastExtractedAt: curSigForRehydration.lastExtractedAt || ""
       });
@@ -258,6 +272,7 @@ export async function handlePreInvocation(input = {}, options = {}) {
       patchSentinelSignal(
         {
           conversationId,
+          pendingResumeHint: "",
           rehydratedCheckpoint: status.checkpointMarker
         },
         dataDir
