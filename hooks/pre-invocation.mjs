@@ -386,7 +386,7 @@ export async function handlePreInvocation(input = {}, options = {}) {
 
     // ---------- 2.5) 媒体载荷水位监测（防大媒体每轮全量重传装死） ----------
     const mediaStatus = status.found ? status.media : null;
-    if ((cfg.sentinel.mediaGuard ?? effSentinel.mediaGuard)?.enabled !== false && mediaStatus && mediaStatus.found) {
+    if ((cfg.sentinel.mediaGuard ?? effSentinel.mediaGuard)?.enabled === true && mediaStatus && mediaStatus.found) {
       const mLevel = mediaStatus.level || "ok";
       const curSig = readConvSignal();
       if (mLevel === "critical" || mLevel === "warn") {

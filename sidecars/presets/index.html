@@ -185,11 +185,22 @@
   .sentinel-body {
     transition: opacity 0.18s ease, filter 0.18s ease;
   }
-  .sentinel-body.is-disabled,
-  .media-guard-sub.is-disabled .media-guard-body {
+  .sentinel-body.is-disabled {
     opacity: 0.44;
     filter: grayscale(0.45);
     cursor: not-allowed;
+  }
+  .media-guard-sub.is-disabled .media-guard-body {
+    display: none;
+  }
+  .media-guard-sub.is-disabled .sentinel-head {
+    margin-bottom: 4px !important;
+  }
+  .media-guard-note {
+    font-size: 11px;
+    color: var(--muted);
+    line-height: 1.45;
+    margin: 2px 0 0 22px;
   }
   .sentinel-body.is-disabled input,
   .sentinel-body.is-disabled select,
@@ -1133,11 +1144,14 @@
       <div class="sentinel-head" style="margin-bottom:8px;">
         <label class="toggle-label">
           <input type="checkbox" id="chkMediaGuard" />
-          <span><strong>媒体载荷守卫</strong>（防图片/视频每轮重传导致 working 装死，按 CHECKPOINT 自动重置）</span>
+          <span><strong>媒体载荷守卫</strong>（默认关闭，防大媒体每轮重传导致 working 装死）</span>
         </label>
-        <span id="mediaGuardBadge" class="badge mg-ok">安全</span>
+        <span id="mediaGuardBadge" class="badge">已关闭</span>
       </div>
-      <div class="media-guard-body">
+      <div class="media-guard-note">
+        如果使用<strong>苍蓝流筏（Azure Drop）</strong>本地路径读文件，而不是走 Antigravity 原生上传/读文件，一般不需要开启此项。
+      </div>
+      <div class="media-guard-body" style="margin-top:8px;">
         <div class="sentinel-controls" style="margin-bottom:8px;">
           <div class="sentinel-item">
             <label><span>黄灯预警线</span><span id="valMediaWarn">12 MB</span></label>
@@ -1581,8 +1595,8 @@ function renderInner() {
     document.getElementById("chkAutoExtract").checked = state.sentinel.autoExtractToLanxi !== false;
     const chkReh = document.getElementById("chkAutoRehydrate");
     if (chkReh) chkReh.checked = state.sentinel.autoRehydrateAfterCompact !== false;
-    const mg = state.sentinel.mediaGuard || { enabled: true, warnMb: 12, blockMb: 20, singleFileMaxMb: 10, blockEnabled: true };
-    document.getElementById("chkMediaGuard").checked = mg.enabled !== false;
+    const mg = state.sentinel.mediaGuard || { enabled: false, warnMb: 12, blockMb: 20, singleFileMaxMb: 10, blockEnabled: true };
+    document.getElementById("chkMediaGuard").checked = mg.enabled === true;
     document.getElementById("chkMediaBlock").checked = mg.blockEnabled !== false;
     document.getElementById("rngMediaWarn").value = mg.warnMb;
     document.getElementById("valMediaWarn").textContent = mg.warnMb + " MB";
@@ -1601,7 +1615,7 @@ function renderInner() {
         el.disabled = !sentinelOn;
       });
     }
-    const mgOn = mg.enabled !== false;
+    const mgOn = mg.enabled === true;
     const mgBox = document.getElementById("mediaGuardBox");
     if (mgBox) {
       mgBox.classList.toggle("is-disabled", !mgOn);
@@ -1684,7 +1698,7 @@ function renderSessionStatus() {
     mFill.style.width = (m.percent || 0) + "%";
     mFill.className = "meter-fill" + (m.level === "critical" ? " critical" : m.level === "warn" ? " warn" : "");
     const mBadge = document.getElementById("mediaGuardBadge");
-    if (state.sentinel?.mediaGuard?.enabled === false) {
+    if (state.sentinel?.mediaGuard?.enabled !== true) {
       mBadge.textContent = "已关闭";
       mBadge.className = "badge";
     } else if (m.level === "critical") {
@@ -1704,8 +1718,8 @@ function renderSessionStatus() {
     }
 
     const badge = document.getElementById("sentinelBadge");
-    const worstCritical = s.level === "critical" || (state.sentinel?.mediaGuard?.enabled !== false && m.level === "critical");
-    const worstWarn = s.level === "warn" || (state.sentinel?.mediaGuard?.enabled !== false && m.level === "warn");
+    const worstCritical = s.level === "critical" || (state.sentinel?.mediaGuard?.enabled === true && m.level === "critical");
+    const worstWarn = s.level === "warn" || (state.sentinel?.mediaGuard?.enabled === true && m.level === "warn");
     badge.textContent = worstCritical ? "建议立刻 /compact" : worstWarn ? "接近预警线" : "状态健康";
   }
   try {
