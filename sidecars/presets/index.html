@@ -1075,13 +1075,13 @@
     </div>
     <div id="sentinelBody" class="sentinel-body">
     <div class="sentinel-controls">
-      <div class="sentinel-item">
+      <div class="sentinel-item" id="itemWarnThreshold">
         <label><span>阶段预警线</span><span id="valWarn">55%</span></label>
-        <input type="range" id="rngWarn" min="30" max="85" step="5" value="55" />
+        <input type="range" id="rngWarn" min="10" max="90" step="5" value="55" />
       </div>
-      <div class="sentinel-item">
-        <label><span>红线强提醒</span><span id="valCrit">72%</span></label>
-        <input type="range" id="rngCrit" min="45" max="95" step="1" value="72" />
+      <div class="sentinel-item" id="itemCritThreshold">
+        <label><span id="lblCritThreshold">红线强提醒</span><span id="valCrit">70%</span></label>
+        <input type="range" id="rngCrit" min="15" max="95" step="5" value="70" />
       </div>
       <div class="sentinel-item">
         <label><span>目标窗口基准</span></label>
@@ -1538,6 +1538,14 @@ function render() {
   }
 }
 
+function syncGlobalThresholdVisibility() {
+  const remOn = document.getElementById("chkRemindersEnabled")?.checked !== false;
+  const autoOn = document.getElementById("chkAutoCompact")?.checked === true;
+  document.getElementById("itemWarnThreshold").style.display = remOn ? "" : "none";
+  document.getElementById("itemCritThreshold").style.display = remOn || autoOn ? "" : "none";
+  document.getElementById("lblCritThreshold").textContent = !remOn ? "红线自动压缩线" : autoOn ? "红线提醒 / 自动压缩" : "红线强提醒";
+}
+
 function renderInner() {
   document.getElementById("chkReinforce").checked = state.perTurnReinforce;
   const chkPin = document.getElementById("chkSessionPin");
@@ -1550,10 +1558,11 @@ function renderInner() {
 
   if (state.sentinel) {
     document.getElementById("chkSentinel").checked = state.sentinel.enabled !== false;
-    document.getElementById("rngWarn").value = state.sentinel.warnPercent;
-    document.getElementById("valWarn").textContent = state.sentinel.warnPercent + "%";
-    document.getElementById("rngCrit").value = state.sentinel.criticalPercent;
-    document.getElementById("valCrit").textContent = state.sentinel.criticalPercent + "%";
+    for (const [id, value] of [["Warn", state.sentinel.warnPercent ?? 55], ["Crit", state.sentinel.criticalPercent ?? 70]]) {
+      const slider = document.getElementById("rng" + id);
+      if (!slider.matches(":active")) slider.value = Math.round(value / 5) * 5;
+      document.getElementById("val" + id).textContent = slider.value + "%";
+    }
     const selWin = document.getElementById("selWindow");
     const winVal = state.sentinel.autoWindow !== false ? "auto" : String(state.sentinel.contextWindowTokens || 200000);
     if (selWin) {
@@ -1574,10 +1583,20 @@ function renderInner() {
     }
     const chkRem = document.getElementById("chkRemindersEnabled");
     if (chkRem) chkRem.checked = state.sentinel.remindersEnabled !== false;
+    syncGlobalThresholdVisibility();
     const wsPill = document.getElementById("wsActiveRulePill");
     if (wsPill) {
       const eff = state.session?.effectiveSentinel;
-      if (eff && eff.hasWorkspaceOverride) {
+      if (eff && eff.hasConversationOverride) {
+        const cid = eff.matchedConversationId || "";
+        const rawLabel = String(eff.matchedConversationLabel || "").trim();
+        const liveConv = (state.knownConversations || []).find((c) => (c.id || c.conversationId) === cid);
+        const liveTitle = String(liveConv?.title || liveConv?.label || "").trim();
+        const convName = (rawLabel && rawLabel !== cid.slice(0, 8)) ? rawLabel : (liveTitle || rawLabel || cid.slice(0, 8));
+        wsPill.textContent = `会话规则：${convName} · ${eff.remindersEnabled === false ? "静默提醒" : "提醒开"} · 红线 ${eff.criticalPercent}%`;
+        wsPill.title = `${eff.matchedWorkspace || ""}\n会话 ID：${cid}`;
+        wsPill.style.display = "";
+      } else if (eff && eff.hasWorkspaceOverride) {
         const parts = [];
         if (eff.matchedLabel) parts.push(eff.matchedLabel);
         parts.push("红线 " + eff.criticalPercent + "%");
@@ -1590,7 +1609,7 @@ function renderInner() {
       }
     }
     try {
-      window.WorkspaceSentinelUI?.render({ state, api, showToast, getActiveConversationId, onStateUpdated: (res) => { if (res.sentinel) state.sentinel = res.sentinel; if (res.session) state.session = res.session; if (res.knownWorkspaces) state.knownWorkspaces = res.knownWorkspaces; render(); } });
+      window.WorkspaceSentinelUI?.render({ state, api, showToast, getActiveConversationId, onStateUpdated: (res) => { if (res.sentinel) state.sentinel = res.sentinel; if (res.session) state.session = res.session; if (res.knownWorkspaces) state.knownWorkspaces = res.knownWorkspaces; if (res.knownConversations) state.knownConversations = res.knownConversations; render(); } });
     } catch (e) { console.warn("WorkspaceSentinelUI render failed", e); }
     document.getElementById("chkAutoExtract").checked = state.sentinel.autoExtractToLanxi !== false;
     const chkReh = document.getElementById("chkAutoRehydrate");
@@ -1768,6 +1787,7 @@ async function load({ force = false, silent = false } = {}) {
     _lastCheckpointMarker = marker;
     state = next;
     state.knownWorkspaces = state.knownWorkspaces || [];
+    state.knownConversations = state.knownConversations || [];
     window.state = state;
     if (silent) renderSessionStatus();
     else render();
@@ -1917,6 +1937,13 @@ if (_selIntEl) {
 
 async function saveSentinel({ silent = false } = {}) {
   if (_rendering) return;
+  const warn = Number(document.getElementById("rngWarn").value);
+  const crit = Number(document.getElementById("rngCrit").value);
+  if (warn >= crit) {
+    const adjusted = Math.max(10, crit - 5);
+    document.getElementById("rngWarn").value = adjusted;
+    document.getElementById("valWarn").textContent = adjusted + "%";
+  }
   let mediaWarnMb = Number(document.getElementById("rngMediaWarn").value);
   let mediaBlockMb = Number(document.getElementById("rngMediaBlock").value);
   if (mediaBlockMb <= mediaWarnMb + 1) {
@@ -1978,9 +2005,11 @@ for (const id of ["inpAutoResumePrompt", "inpAutoResumeMaxStreak"]) {
   };
 }
 document.getElementById("chkSentinel").onchange = saveSentinel;
-document.getElementById("chkAutoCompact").onchange = saveSentinel;
-if (document.getElementById("chkRemindersEnabled")) {
-  document.getElementById("chkRemindersEnabled").onchange = saveSentinel;
+for (const id of ["chkAutoCompact", "chkRemindersEnabled"]) {
+  document.getElementById(id)?.addEventListener("change", () => {
+    syncGlobalThresholdVisibility();
+    saveSentinel();
+  });
 }
 document.getElementById("chkAutoExtract").onchange = saveSentinel;
 if (document.getElementById("chkAutoRehydrate")) {

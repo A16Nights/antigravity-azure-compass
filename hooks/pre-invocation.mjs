@@ -113,7 +113,7 @@ export async function handlePreInvocation(input = {}, options = {}) {
   const userTurnKey = normalizeTurnKey(input.initialNumSteps ?? input.initial_num_steps ?? null);
   const invocationNum = normalizeTurnKey(input.invocationNum ?? input.invocation_num ?? null);
   const workspacePaths = extractWorkspacePaths(input);
-  const effSentinel = resolveEffectiveSentinel(cfg.sentinel || {}, workspacePaths);
+  const effSentinel = resolveEffectiveSentinel(cfg.sentinel || {}, workspacePaths, conversationId);
 
   // ---------- -1) 回合前 5H / 周额度快照（同轮多步严格去重，<=650ms fail-open） ----------
   if (conversationId && options.skipQuotaTracking !== true) {

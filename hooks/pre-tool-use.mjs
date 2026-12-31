@@ -121,7 +121,8 @@ export function handlePreToolUse(payload = {}, options = {}) {
   // P1-6：接入工作区策略，与 PreInvocation/Stop 保持一致
   const effSentinel = resolveEffectiveSentinel(
     cfg.sentinel || {},
-    extractWorkspacePaths(payload || {})
+    extractWorkspacePaths(payload || {}),
+    info.conversationId
   );
   const sentinelEnabled = effSentinel.enabled !== false;
   if (!sentinelEnabled) {

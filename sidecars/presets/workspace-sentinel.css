@@ -191,8 +191,44 @@
 .ws-field input[type="range"] { padding: 0; accent-color: var(--accent); cursor: pointer; }
 .ws-field.is-inherited select,
 .ws-field.is-inherited input[type="number"] { color: var(--muted); font-style: italic; }
-.ws-thresh-row { display: flex; align-items: center; gap: 4px; }
-.ws-thresh-row input[type="number"] { flex: 1; }
+.ws-slider-head, .ws-slider-row { display: flex; align-items: center; gap: 4px; }
+.ws-slider-head { justify-content: space-between; flex-wrap: wrap; }
+.ws-slider-head output { margin-left: auto; font-size: 11px; color: var(--accent); font-variant-numeric: tabular-nums; }
+.ws-field.is-inherited output { color: var(--muted); }
+.ws-slider-row { min-height: 24px; }
+.ws-slider-row input[type="range"] { flex: 1; margin: 0; transition: opacity .16s ease; }
+.ws-field.is-inherited input[type="range"] { opacity: .58; }
+.ws-field.is-inherited input[type="range"]:is(:hover, :focus) { opacity: .9; }
+.ws-slider-row .ws-clear-btn[hidden] { display: block; visibility: hidden; }
+.ws-rule-name { max-width: 100%; overflow-wrap: anywhere; }
+.ws-rule-name-input {
+  flex: 1 1 110px; min-width: 0; max-width: 100%; padding: 2px 6px; border-radius: 6px;
+  border: 1px solid var(--accent); background: var(--bg); color: var(--text); font-size: 12px;
+}
+.ws-conv-section { border-top: 1px solid var(--border); padding: 6px 0 0 4px; min-width: 0; }
+.ws-conv-head {
+  width: 100%; display: flex; align-items: center; gap: 6px; padding: 4px;
+  border: 0; border-radius: 7px; background: transparent; color: var(--text);
+  font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; transition: background .16s ease;
+}
+.ws-conv-head:hover { background: var(--card-hover); }
+.ws-conv-head > :first-child { color: var(--accent); }
+.ws-conv-head .ws-sentinel-count { margin-left: auto; font-weight: 400; }
+.ws-conv-body { margin: 6px 0 2px 7px; padding-left: 9px; border-left: 1px solid var(--border); }
+.ws-conv-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.ws-conv-list:not(:empty) { margin-top: 8px; }
+.ws-conv-card {
+  position: relative; padding: 8px; border: 1px solid var(--border); border-radius: 9px;
+  border-left: 2px solid color-mix(in srgb, var(--accent) 65%, transparent);
+  background: color-mix(in srgb, var(--accent) 4%, transparent);
+  transition: border-color .16s ease, background .16s ease;
+}
+.ws-conv-card::before { content: ''; position: absolute; top: 17px; left: -11px; width: 9px; border-top: 1px solid var(--border); }
+.ws-conv-card.is-active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.ws-conv-card.is-off { opacity: .68; }
+.ws-conv-card .ws-rule-top { gap: 5px; margin-bottom: 7px; }
+.ws-conv-id { font-size: 10.5px; color: var(--muted); }
+.ws-conv-card .ws-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 132px), 1fr)); }
 .ws-clear-btn {
   border: none;
   background: transparent;

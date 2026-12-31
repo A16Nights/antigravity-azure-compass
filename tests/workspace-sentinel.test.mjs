@@ -182,8 +182,8 @@ test("matchWorkspaceOverride chooses the longest matching workspace prefix", () 
 
 test("disabled workspace rules are skipped and fall back to parent or global config", () => {
   const childDir = path.join(QQ_DIR, "sub");
-  const parentRule = { enabled: true, criticalPercent: 70, warnPercent: 60 };
-  const disabledChild = { enabled: false, criticalPercent: 40, warnPercent: 25 };
+  const parentRule = { enabled: true, autoCompactEnabled: true, criticalPercent: 70, warnPercent: 60 };
+  const disabledChild = { enabled: false, autoCompactEnabled: true, criticalPercent: 40, warnPercent: 25 };
   const withParent = {
     [WORKSPACE_ROOT]: parentRule,
     [QQ_DIR]: disabledChild
@@ -215,7 +215,7 @@ test("resolveEffectiveSentinel prevents warn/critical inversion after a partial 
     {
       warnPercent: 55,
       criticalPercent: 72,
-      workspaceOverrides: { [QQ_DIR]: { enabled: true, criticalPercent: 40 } }
+      workspaceOverrides: { [QQ_DIR]: { enabled: true, autoCompactEnabled: true, criticalPercent: 40 } }
     },
     [QQ_DIR]
   );
@@ -449,4 +449,153 @@ test("P1-8 危险原型键被跳过", () => {
   const out = normalizeWorkspaceOverrides(evil);
   assert.deepStrictEqual(Object.keys(out), []);
   assert.strictEqual({}.enabled, undefined);
+});
+
+// ================= 单会话子规则回归测试 =================
+
+test("resolveEffectiveSentinel 遵循 单会话子规则 > 工作区规则 > 全局设置", () => {
+  const base = {
+    enabled: true,
+    remindersEnabled: true,
+    autoCompactEnabled: false,
+    warnPercent: 55,
+    criticalPercent: 70,
+    workspaceOverrides: {
+      [QQ_DIR]: {
+        label: "QQ聊天",
+        enabled: true,
+        remindersEnabled: true,
+        autoCompactEnabled: true,
+        warnPercent: 35,
+        criticalPercent: 50,
+        conversationOverrides: {
+          "conv-silent-1": {
+            label: "静音群",
+            enabled: true,
+            remindersEnabled: false,
+            autoCompactEnabled: true,
+            warnPercent: 25,
+            criticalPercent: 40
+          },
+          "conv-disabled-2": {
+            label: "停用会话",
+            enabled: false,
+            remindersEnabled: false
+          }
+        }
+      }
+    }
+  };
+  const hit = resolveEffectiveSentinel(base, [QQ_DIR], "conv-silent-1");
+  assert.equal(hit.hasWorkspaceOverride, true);
+  assert.equal(hit.hasConversationOverride, true);
+  assert.equal(hit.matchedConversationId, "conv-silent-1");
+  assert.equal(hit.matchedConversationLabel, "静音群");
+  assert.equal(hit.remindersEnabled, false);
+  assert.equal(hit.autoCompactEnabled, true);
+  assert.equal(hit.criticalPercent, 40);
+
+  // 停用的会话子规则应回退到父工作区规则
+  const fallback = resolveEffectiveSentinel(base, [QQ_DIR], "conv-disabled-2");
+  assert.equal(fallback.hasWorkspaceOverride, true);
+  assert.equal(fallback.hasConversationOverride, false);
+  assert.equal(fallback.remindersEnabled, true);
+  assert.equal(fallback.criticalPercent, 50);
+});
+
+test("自动压缩选继承全局或关闭时，子级残留 criticalPercent 不覆盖上级红线", () => {
+  const base = {
+    enabled: true,
+    remindersEnabled: true,
+    autoCompactEnabled: true,
+    warnPercent: 55,
+    criticalPercent: 75,
+    workspaceOverrides: {
+      [QQ_DIR]: {
+        label: "QQ聊天",
+        enabled: true,
+        autoCompactEnabled: null,
+        remindersEnabled: false,
+        criticalPercent: 40,
+        conversationOverrides: {
+          "conv-inherit": {
+            label: "继承会话",
+            enabled: true,
+            autoCompactEnabled: null,
+            criticalPercent: 30
+          }
+        }
+      }
+    }
+  };
+  const wsEff = resolveEffectiveSentinel(base, [QQ_DIR]);
+  assert.equal(wsEff.autoCompactEnabled, true);
+  assert.equal(wsEff.criticalPercent, 75);
+  const convEff = resolveEffectiveSentinel(base, [QQ_DIR], "conv-inherit");
+  assert.equal(convEff.autoCompactEnabled, true);
+  assert.equal(convEff.criticalPercent, 75);
+});
+
+test("resolveEffectiveSentinel 在未传 workspacePaths 时可按 conversationId 反查命中父工作区与会话子规则", () => {
+  const base = {
+    enabled: true,
+    remindersEnabled: true,
+    autoCompactEnabled: false,
+    warnPercent: 55,
+    criticalPercent: 70,
+    workspaceOverrides: {
+      [QQ_DIR]: {
+        label: "QQ聊天",
+        enabled: true,
+        autoCompactEnabled: true,
+        criticalPercent: 45,
+        conversationOverrides: {
+          "conv-reverse-9": {
+            label: "单独静音",
+            enabled: true,
+            remindersEnabled: false
+          }
+        }
+      }
+    }
+  };
+  const hit = resolveEffectiveSentinel(base, [], "conv-reverse-9");
+  assert.equal(hit.hasWorkspaceOverride, true);
+  assert.equal(hit.hasConversationOverride, true);
+  assert.equal(hit.matchedConversationId, "conv-reverse-9");
+  assert.equal(hit.autoCompactEnabled, true);
+  assert.equal(hit.remindersEnabled, false);
+  assert.equal(hit.criticalPercent, 45);
+});
+
+test("PresetStore 会话子规则持久化、编辑父工作区不丢失子规则、删除与非法 ID 拦截", () => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "ws-conv-store-"));
+  const storeUrl = pathToFileURL(path.resolve("lib/store.mjs")).href;
+  const script = `
+    import assert from "node:assert/strict";
+    import { PresetStore } from ${JSON.stringify(storeUrl)};
+    const store = new PresetStore();
+    const ws = process.env.TEST_WORKSPACE;
+    store.upsertWorkspaceSentinelOverride(ws, { label: "工作区A", remindersEnabled: true, criticalPercent: 60 });
+    store.upsertConversationSentinelOverride(ws, "conv-sub-1", { label: "重点会话", remindersEnabled: false, criticalPercent: 40 });
+    // 编辑父工作区规则（不传 conversationOverrides）不能清空子规则
+    store.upsertWorkspaceSentinelOverride(ws, { label: "工作区A改名", criticalPercent: 55 });
+    const store2 = new PresetStore();
+    const ov = store2.getConfig().sentinel.workspaceOverrides;
+    const key = Object.keys(ov)[0];
+    assert.equal(ov[key].label, "工作区A改名");
+    assert.equal(ov[key].conversationOverrides["conv-sub-1"].remindersEnabled, false);
+    assert.equal(ov[key].conversationOverrides["conv-sub-1"].criticalPercent, 40);
+    // 非法会话 ID 应拒绝
+    assert.throws(() => store2.upsertConversationSentinelOverride(ws, "../evil", { remindersEnabled: false }));
+    // 删除会话子规则
+    store2.deleteConversationSentinelOverride(ws, "conv-sub-1");
+    const after = store2.getConfig().sentinel.workspaceOverrides[key].conversationOverrides;
+    assert.equal(after["conv-sub-1"], undefined);
+  `;
+  try {
+    runIsolatedNode(script, homeDir, { TEST_WORKSPACE: QQ_DIR });
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
 });

@@ -22,7 +22,8 @@ import {
   getUsageReport,
   clearUsageLedger
 } from "../../lib/quota-telemetry.mjs";
-import { discoverKnownWorkspaces } from "../../lib/workspace-sentinel.mjs";
+import { listConversations } from "../../lib/ls-client.mjs";
+import { discoverKnownWorkspaces, discoverWorkspaceProjects, normalizeWorkspacePath, isSafeConversationOverrideId } from "../../lib/workspace-sentinel.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const INDEX_HTML = path.join(__dirname, "index.html");
@@ -155,6 +156,48 @@ function readBody(req, maxBytes = 512 * 1024) {
   });
 }
 
+async function discoverKnownConversations(cfg, signal, projectMap = discoverWorkspaceProjects()) {
+  const byId = new Map();
+  const timestamp = value => Date.parse(value) || 0;
+  function merge(rawId, title, rawPath, time) {
+    const id = sanitizeConversationId(rawId);
+    if (!isSafeConversationOverrideId(id)) return;
+    const prev = byId.get(id);
+    const { displayPath, key } = normalizeWorkspacePath(rawPath);
+    const updateTime = String(time || "");
+    byId.set(id, {
+      id, title: String(title || prev?.title || ""),
+      workspacePath: displayPath || prev?.workspacePath || "",
+      workspaceKey: key || prev?.workspaceKey || "",
+      updateTime: timestamp(prev?.updateTime) > timestamp(updateTime) ? prev.updateTime : updateTime
+    });
+  }
+  let timer;
+  try {
+    // 多个 hub 串行重试时也只等待一次总预算。
+    const live = await Promise.race([
+      listConversations({ pageSize: 100, timeoutMs: 900 }),
+      new Promise(resolve => { timer = setTimeout(resolve, 1150); })
+    ]);
+    for (const c of live?.conversations || []) {
+      merge(c.id, c.title, projectMap.get(c.projectId)?.workspacePath, c.updateTime);
+    }
+  } catch {} finally { clearTimeout(timer); }
+  try {
+    for (const [id, slot] of Object.entries(signal?.conversations || {})) {
+      const ws = Array.isArray(slot?.workspacePaths) && slot.workspacePaths.find(Boolean);
+      if (ws) merge(id, "", byId.get(id)?.workspacePath || ws, slot.updatedAt || slot.updateTime);
+    }
+    for (const [ws, parent] of Object.entries(cfg?.sentinel?.workspaceOverrides || {})) {
+      for (const [id, child] of Object.entries(parent?.conversationOverrides || {})) {
+        const label = child?.label;
+        merge(id, label === id.slice(0, 8) ? byId.get(id)?.title || label : label, ws);
+      }
+    }
+  } catch {}
+  return [...byId.values()].sort((a, b) => timestamp(b.updateTime) - timestamp(a.updateTime));
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || "/", `http://127.0.0.1:${PORT}`);
   const pathname = url.pathname;
@@ -266,9 +309,12 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const force = url.searchParams.get("force") === "1";
-      const [session, quotaSummary] = await Promise.all([
+      const sentinelSignal = store.loadSentinelSignal();
+      const projects = discoverWorkspaceProjects();
+      const [session, quotaSummary, knownConversations] = await Promise.all([
         store.inspectLatestSessionLive(reqCid, { timeoutMs: 1200, force }),
-        fetchLiveQuotaSummary({ timeoutMs: 1000, force: false }).catch(() => ({ ok: false, groups: [] }))
+        fetchLiveQuotaSummary({ timeoutMs: 1000, force: false }).catch(() => ({ ok: false, groups: [] })),
+        discoverKnownConversations(cfg, sentinelSignal, projects)
       ]);
       sendJson(res, 200, {
         activeId: cfg.activeId,
@@ -279,9 +325,10 @@ const server = http.createServer(async (req, res) => {
         sentinel: cfg.sentinel,
         session,
         quotaSummary,
-        sentinelSignal: store.loadSentinelSignal(),
+        sentinelSignal,
+        knownConversations,
         knownWorkspaces: discoverKnownWorkspaces({
-          signal: store.loadSentinelSignal(),
+          signal: sentinelSignal, projects,
           overrides: cfg.sentinel?.workspaceOverrides
         }),
         configPath: CONFIG_PATH,
@@ -302,7 +349,10 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    if (req.method === "POST" && pathname === "/api/sentinel/workspaces") {
+    if (req.method === "POST" && [
+      "/api/sentinel/workspaces", "/api/sentinel/workspaces/delete",
+      "/api/sentinel/workspaces/conversations", "/api/sentinel/workspaces/conversations/delete"
+    ].includes(pathname)) {
       const body = await readBody(req);
       const rawCid = String(body.conversationId || url.searchParams.get("conversationId") || "").trim();
       const reqCid = rawCid ? sanitizeConversationId(rawCid) : "";
@@ -316,47 +366,28 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       try {
-        const sentinel = store.upsertWorkspaceSentinelOverride(workspacePath, body.rule || {});
-        const session = await store.inspectLatestSessionLive(reqCid, { timeoutMs: 1200 });
+        const deleting = pathname.endsWith("/delete");
+        let sentinel;
+        if (pathname.includes("/conversations")) {
+          const target = sanitizeConversationId(body.targetConversationId || body.sessionId);
+          if (!target) throw new Error("Invalid targetConversationId");
+          sentinel = deleting
+            ? store.deleteConversationSentinelOverride(workspacePath, target)
+            : store.upsertConversationSentinelOverride(workspacePath, target, body.rule || {});
+        } else {
+          sentinel = deleting
+            ? store.deleteWorkspaceSentinelOverride(workspacePath)
+            : store.upsertWorkspaceSentinelOverride(workspacePath, body.rule || {});
+        }
+        const signal = store.loadSentinelSignal();
+        const projects = discoverWorkspaceProjects();
+        const [session, knownConversations] = await Promise.all([
+          store.inspectLatestSessionLive(reqCid, { timeoutMs: 1200 }),
+          discoverKnownConversations({ sentinel }, signal, projects)
+        ]);
         sendJson(res, 200, {
-          ok: true,
-          sentinel,
-          session,
-          knownWorkspaces: discoverKnownWorkspaces({
-            signal: store.loadSentinelSignal(),
-            overrides: sentinel?.workspaceOverrides
-          })
-        });
-      } catch (e) {
-        sendJson(res, 400, { ok: false, error: e.message || String(e) });
-      }
-      return;
-    }
-
-    if (req.method === "POST" && pathname === "/api/sentinel/workspaces/delete") {
-      const body = await readBody(req);
-      const rawCid = String(body.conversationId || url.searchParams.get("conversationId") || "").trim();
-      const reqCid = rawCid ? sanitizeConversationId(rawCid) : "";
-      if (rawCid && !reqCid) {
-        sendJson(res, 400, { ok: false, error: "Invalid conversationId" });
-        return;
-      }
-      const workspacePath = String(body.workspacePath || "").trim();
-      if (!workspacePath) {
-        sendJson(res, 400, { ok: false, error: "workspacePath is required" });
-        return;
-      }
-      try {
-        const sentinel = store.deleteWorkspaceSentinelOverride(workspacePath);
-        const session = await store.inspectLatestSessionLive(reqCid, { timeoutMs: 1200 });
-        sendJson(res, 200, {
-          ok: true,
-          sentinel,
-          session,
-          knownWorkspaces: discoverKnownWorkspaces({
-            signal: store.loadSentinelSignal(),
-            overrides: sentinel?.workspaceOverrides
-          })
+          ok: true, sentinel, session, knownConversations,
+          knownWorkspaces: discoverKnownWorkspaces({ signal, projects, overrides: sentinel.workspaceOverrides })
         });
       } catch (e) {
         sendJson(res, 400, { ok: false, error: e.message || String(e) });

@@ -107,7 +107,7 @@ export async function handleStopHook(payload = {}, options = {}) {
 
   // 合并工作区路径（优先 payload，回退信号槽位已记录值），并解析工作区级生效配置
   const effectiveWsPaths = payloadWs.length ? payloadWs : (Array.isArray(signal.workspacePaths) ? signal.workspacePaths.filter(Boolean) : []);
-  const sentinelCfg = resolveEffectiveSentinel(cfg.sentinel || {}, effectiveWsPaths);
+  const sentinelCfg = resolveEffectiveSentinel(cfg.sentinel || {}, effectiveWsPaths, activeConvId);
   if (!sentinelCfg.enabled) return { skipped: "sentinel_disabled" };
   
   // 补写 payloadWs：payload 带工作区而当前槽位为空时顺手记录，保证后续轮次可命中工作区策略
